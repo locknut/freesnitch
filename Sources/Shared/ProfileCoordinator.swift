@@ -470,6 +470,19 @@ public final class ProfileCoordinator: @unchecked Sendable {
         return pendingTunnel
     }
 
+    /// Forgets the VPN state, for when VPN watching stops (no trigger left):
+    /// a state nobody reads any more must not be reported as current.
+    public func forgetTunnelState() {
+        switchSerial.lock()
+        defer { switchSerial.unlock() }
+        tunnelConnected = nil
+        settledTriggerKey = nil
+        pendingTunnel = nil
+        gatewayDeferred = false
+        userOverride = false
+        gatewayHandBackOwed = false
+    }
+
     /// The settled set of connected VPN services, nil before the first one.
     public var currentTunnelConnected: Set<String>? {
         switchSerial.lock()

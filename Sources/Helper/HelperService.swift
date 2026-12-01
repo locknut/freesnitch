@@ -555,6 +555,7 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             profileQueue.asyncAfter(deadline: .now() + 6) { [weak self] in self?.startGatewayWatchingIfNeeded() }
         } else if !wanted, tunnelMonitor.isRunning {
             tunnelMonitor.stop()
+            profileCoordinator.forgetTunnelState()
         }
         if !wanted { startGatewayWatchingIfNeeded() }
     }

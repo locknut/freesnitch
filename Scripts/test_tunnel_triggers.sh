@@ -219,6 +219,10 @@ let many = (0..<(KnownTunnelServices.maximumCount + 10)).map { TunnelService(id:
 _ = try KnownTunnelServices.remember(many, in: store, at: t0.addingTimeInterval(1000))
 check("the list is bounded", KnownTunnelServices.all(in: store).count == KnownTunnelServices.maximumCount)
 
+// 11. Forgetting the VPN state when watching stops.
+coordinator.forgetTunnelState()
+check("a forgotten VPN state is reported as unknown", coordinator.currentTunnelConnected == nil && !coordinator.tunnelRetryOwed)
+
 if failures > 0 { print("tunnel trigger harness: \(failures) FAILURES"); exit(1) }
 print("tunnel trigger harness: PASS (all checks)")
 SWIFT
