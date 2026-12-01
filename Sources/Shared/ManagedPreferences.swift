@@ -39,6 +39,9 @@ public struct ManagedPreferences: Equatable, Sendable {
     /// ExtensionPolicyPusher), so fail-closed fleets get a policy before any
     /// user logs in. Implied by any VPN trigger.
     public var helperDeliversPolicy: Bool
+    /// `VPNProbeAddresses`: the addresses whose routes decide whether a VPN
+    /// owns the default route. Nil when MDM does not set them.
+    public var tunnelProbe: TunnelProbe? = nil
 
     public static let none = ManagedPreferences(tunnelTriggers: nil, profiles: [], rules: [], bindings: [],
                                                 lockSettings: false, helperDeliversPolicy: false)
@@ -107,6 +110,21 @@ public struct ManagedPreferences: Equatable, Sendable {
             }
         }
         result.helperDeliversPolicy = (dict["HelperDeliversPolicy"] as? Bool) ?? false
+
+        if let raw = dict["VPNProbeAddresses"] {
+            guard let list = raw as? [Any] else {
+                throw ParseError.invalid(key: "VPNProbeAddresses", reason: "not an array")
+            }
+            let addresses = try list.enumerated().map { index, item -> String in
+                guard let text = item as? String else {
+                    throw ParseError.invalid(key: "VPNProbeAddresses[\(index)]", reason: "not text")
+                }
+                return text
+            }
+            do { result.tunnelProbe = try TunnelProbe(addresses: addresses) } catch {
+                throw ParseError.invalid(key: "VPNProbeAddresses", reason: error.localizedDescription)
+            }
+        }
 
         if let raw = dict["Profiles"] {
             guard let list = raw as? [Any] else { throw ParseError.invalid(key: "Profiles", reason: "not an array") }

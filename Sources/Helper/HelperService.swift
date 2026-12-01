@@ -457,6 +457,16 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             return "the profile follows a VPN trigger set by MDM"
         }
         profiles.tunnelTriggersManaged = { [weak self] in self?.managed.tunnelTriggers != nil }
+        profiles.tunnelProbeStatus = { [weak self] in
+            self?.resolvedTunnelProbe().status ?? TunnelProbeStatus(addresses: TunnelProbe.standard.addresses, source: .standard)
+        }
+        // Runs on profileQueue, like every profile command.
+        profiles.setTunnelProbes = { [weak self] addresses in
+            guard let self else { return }
+            guard self.managed.tunnelProbe == nil else { throw TunnelProbeCommandError.managedByOrganization }
+            try TunnelProbeSettings.save(addresses, in: self.store)
+            self.applyTunnelProbes()
+        }
         // Every VPN service seen so far, plus any a trigger names, so a VPN
         // that is down (and whose service macOS removed) can still be chosen.
         profiles.tunnelServices = { [weak self] in
@@ -465,7 +475,7 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             // the services present now are read once, and nothing is kept.
             var services = self.tunnelMonitor.isRunning
                 ? KnownTunnelServices.all(in: self.store)
-                : TunnelStatus.evaluate(self.tunnelReader.read(probe: .standard)).services
+                : TunnelStatus.evaluate(self.tunnelReader.read(probe: self.resolvedTunnelProbe().probe)).services
             for id in ((try? self.profileCoordinator.tunnelTriggers()) ?? []).compactMap(\.service)
             where !services.contains(where: { $0.id == id }) {
                 services.append(TunnelService(id: id, name: nil))
@@ -484,6 +494,7 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
         managedLock.lock()
         managedStorage = prefs
         managedLock.unlock()
+        applyTunnelProbes()
         do {
             let outcome = try ManagedPolicySync.apply(prefs, to: store)
             for problem in outcome.problems {
@@ -500,6 +511,27 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
         profileCoordinator.reapplyTunnelState()
         updateTunnelMonitoring()
         extensionPusher?.push()
+    }
+
+    /// The VPN probe addresses in force: MDM's, else the user's, else the
+    /// standard ones.
+    private func resolvedTunnelProbe() -> (probe: TunnelProbe, status: TunnelProbeStatus) {
+        let resolved = TunnelProbeStatus.resolve(managed: managed.tunnelProbe,
+                                                 custom: TunnelProbeSettings.stored(in: store))
+        return (resolved.0, resolved.1)
+    }
+
+    /// Hands the probe addresses in force to the VPN monitor, which reads the
+    /// VPN state again with them. Logged only when they change.
+    private func applyTunnelProbes() {
+        if TunnelProbeSettings.storedValueIsInvalid(in: store) {
+            PSLog.error(PSLog.helper, "The stored VPN probe addresses are invalid; the standard ones are used.")
+        }
+        let resolved = resolvedTunnelProbe()
+        guard resolved.probe != tunnelMonitor.probe else { return }
+        PSLog.info(PSLog.helper, "VPN probe addresses (\(resolved.status.source.rawValue)): "
+                   + resolved.probe.addresses.joined(separator: ", "))
+        tunnelMonitor.setProbe(resolved.probe)
     }
 
     /// Whether the helper hands policy to the extension itself. Only while a
@@ -530,6 +562,7 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
         }
         // Managed settings first, so the first VPN state is judged by them.
         managedWatcher.start()
+        profileQueue.async { self.applyTunnelProbes() }
         profileQueue.async { self.updateTunnelMonitoring() }
         startTunnelRetries()
         extensionPusher?.start()

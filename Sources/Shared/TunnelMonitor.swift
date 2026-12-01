@@ -179,7 +179,9 @@ public final class SystemTunnelEnvironmentReader: TunnelEnvironmentReading, @unc
 /// drive it, bursts of them are coalesced, a slow poll covers a missed one,
 /// and a pending change is read again when its hold or retry time ends.
 public final class TunnelMonitor: @unchecked Sendable {
-    public let probe: TunnelProbe
+    private var probeStorage: TunnelProbe
+    /// The addresses whose routes decide what owns the default route.
+    public var probe: TunnelProbe { queue.sync { probeStorage } }
     private let reader: TunnelEnvironmentReading
     private let queue: DispatchQueue
     private let pollInterval: TimeInterval
@@ -214,7 +216,7 @@ public final class TunnelMonitor: @unchecked Sendable {
                 pollInterval: TimeInterval = 30,
                 queue: DispatchQueue = DispatchQueue(label: "io.isaaclins.freesnitch.tunnel", qos: .utility),
                 now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.probe = probe
+        self.probeStorage = probe
         self.reader = reader
         self.debouncer = debouncer
         self.pollInterval = pollInterval
@@ -282,6 +284,16 @@ public final class TunnelMonitor: @unchecked Sendable {
         }
     }
 
+    /// Uses other probe addresses from now on. While watching, the state is
+    /// read again at once; a change it brings still passes the debouncer.
+    public func setProbe(_ probe: TunnelProbe) {
+        queue.async { [self] in
+            guard probe != probeStorage else { return }
+            probeStorage = probe
+            if running { evaluateLocked() }
+        }
+    }
+
     /// Reads and decides once, now. Tests call it directly.
     public func evaluate() { queue.sync { evaluateLocked(force: true) } }
 
@@ -299,7 +311,7 @@ public final class TunnelMonitor: @unchecked Sendable {
 
     private func evaluateLocked(force: Bool = false) {
         guard running || force else { return }
-        let reading = TunnelStatus.evaluate(reader.read(probe: probe))
+        let reading = TunnelStatus.evaluate(reader.read(probe: probeStorage))
         // Logged once per distinct failure, not on every retry.
         if reading.failure != lastLoggedFailure {
             if let failure = reading.failure {

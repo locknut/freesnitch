@@ -20,6 +20,7 @@ enum CLIHelp {
         case ["settings", "dns"]: return dns
         case ["settings", "blocklists"]: return blocklists
         case ["settings", "blocklist"]: return blocklist
+        case ["settings", "vpn-probes"], ["settings", "vpn-probe-addresses"]: return vpnProbes
         case ["alerts"], ["alert"]: return alerts
         case ["alerts", "list"], ["alert", "list"]: return alertsList
         case ["alerts", "answer"], ["alert", "answer"]: return alertsAnswer
@@ -73,6 +74,9 @@ enum CLIHelp {
       settings enforcement <on|off>  Set firewall enforcement. `off` needs --yes.
       settings mode <mode>           Alias for mode.
       settings doh <url>             Set the DNS over HTTPS upstream.
+      settings vpn-probes [set ADDRESS...|reset]
+                                     Show or set the addresses VPN triggers
+                                     use to tell whether a VPN carries traffic.
       settings dns status             Show local DNS proxy status.
       settings blocklists             List blocklists; add refresh to update all.
       settings blocklist <id> <on|off>
@@ -231,8 +235,8 @@ enum CLIHelp {
 
     Actions mirror every Settings control: helper status/recheck/login-items,
     speeds, launch-at-login, alerts-all-spaces, enforcement, mode, doh, dns
-    status, blocklists, and blocklist toggles. Run `freesnitch settings ACTION
-    --help` for the action-specific examples.
+    status, blocklists, blocklist toggles, and vpn-probes. Run `freesnitch
+    settings ACTION --help` for the action-specific examples.
     """
 
     private static let helper = """
@@ -325,6 +329,25 @@ enum CLIHelp {
     enforcement is on. A feed that cannot be downloaded blocks nothing.
     Loopback, DHCP, private and shared ranges, and your DNS servers are never
     blocked, whatever a feed lists.
+    """
+
+    private static let vpnProbes = """
+    Usage: freesnitch settings vpn-probes [show | set ADDRESS... | reset] [--json]
+
+    VPN triggers count a VPN as connected only while the kernel routes every
+    probe address through its tunnel. The standard addresses are 1.1.1.1,
+    8.8.8.8, 208.67.222.222, 2606:4700:4700::1111 and 2001:4860:4860::8888.
+    Set others when a VPN deliberately leaves one of those out of its tunnel.
+    Nothing is ever sent to them; only their routes are looked up.
+
+    Give public addresses, at least one IPv4, at most 8 of each family. They
+    replace the current ones. reset goes back to the standard addresses.
+    While MDM sets VPNProbeAddresses, changes here are refused.
+
+    Examples:
+      freesnitch settings vpn-probes
+      freesnitch settings vpn-probes set 1.1.1.1 9.9.9.9 2606:4700:4700::1111
+      freesnitch settings vpn-probes reset
     """
 
     private static let doh = """

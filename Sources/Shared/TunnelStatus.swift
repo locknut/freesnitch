@@ -135,8 +135,9 @@ public struct TunnelEnvironment {
 /// The probe addresses whose routes decide which interface owns the default
 /// route. A route lookup sends nothing; the addresses only have to be public,
 /// unrelated to each other, and outside any range a VPN deliberately
-/// excludes.
-public struct TunnelProbe: Equatable, Sendable {
+/// excludes. `standard` is used unless the user or MDM set others
+/// (`TunnelProbeSettings`), for a VPN that excludes one of them on purpose.
+public struct TunnelProbe: Equatable, Hashable, Sendable, Codable {
     public let ipv4: [String]
     public let ipv6: [String]
 
@@ -150,6 +151,86 @@ public struct TunnelProbe: Equatable, Sendable {
     public static let standard = TunnelProbe(
         ipv4: ["1.1.1.1", "8.8.8.8", "208.67.222.222"],
         ipv6: ["2606:4700:4700::1111", "2001:4860:4860::8888"])
+
+    /// At most this many addresses of each family.
+    public static let maximumPerFamily = 8
+
+    /// Every address, IPv4 first, as a user enters and sees them.
+    public var addresses: [String] { ipv4 + ipv6 }
+
+    public struct InvalidAddresses: Error, Equatable, LocalizedError {
+        public let reason: String
+        public var errorDescription: String? { reason }
+    }
+
+    /// Probe addresses from a list a user or MDM gave, in any order and
+    /// either family. Each must be a public unicast address; at least one
+    /// must be IPv4, and duplicates are dropped. Throws with the first
+    /// problem, so nothing is half applied.
+    public init(addresses: [String]) throws {
+        var v4: [String] = []
+        var v6: [String] = []
+        for raw in addresses {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            switch Self.parse(text) {
+            case .v4(let canonical):
+                if !v4.contains(canonical) { v4.append(canonical) }
+            case .v6(let canonical):
+                if !v6.contains(canonical) { v6.append(canonical) }
+            case .rejected(let reason):
+                throw InvalidAddresses(reason: "\(text): \(reason)")
+            }
+        }
+        guard !v4.isEmpty else {
+            throw InvalidAddresses(reason: "at least one IPv4 address is needed")
+        }
+        guard v4.count <= Self.maximumPerFamily, v6.count <= Self.maximumPerFamily else {
+            throw InvalidAddresses(reason: "at most \(Self.maximumPerFamily) IPv4 and \(Self.maximumPerFamily) IPv6 addresses")
+        }
+        self.init(ipv4: v4, ipv6: v6)
+    }
+
+    /// Splits a typed list on commas, spaces and new lines.
+    public static func split(_ text: String) -> [String] {
+        text.components(separatedBy: CharacterSet(charactersIn: ", \n\t;")).filter { !$0.isEmpty }
+    }
+
+    enum Parsed: Equatable { case v4(String), v6(String), rejected(String) }
+
+    /// A probe has to be routed like ordinary internet traffic, so private,
+    /// shared (CGNAT), loopback, link-local, multicast and reserved addresses
+    /// are refused: a VPN routes those for its own reasons.
+    static func parse(_ text: String) -> Parsed {
+        var v4 = in_addr()
+        if text.withCString({ inet_pton(AF_INET, $0, &v4) }) == 1 {
+            let value = UInt32(bigEndian: v4.s_addr)
+            let a = value >> 24, b = (value >> 16) & 0xff
+            let refused =
+                a == 0 || a == 10 || a == 127 || a >= 224 ||
+                (a == 100 && (64...127).contains(b)) ||
+                (a == 169 && b == 254) ||
+                (a == 172 && (16...31).contains(b)) ||
+                (a == 192 && b == 168) ||
+                (a == 192 && b == 0 && ((value >> 8) & 0xff) == 0) ||
+                (a == 198 && (b == 18 || b == 19))
+            if refused { return .rejected("not a public address") }
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            inet_ntop(AF_INET, &v4, &buffer, socklen_t(INET_ADDRSTRLEN))
+            return .v4(String(cString: buffer))
+        }
+        var v6 = in6_addr()
+        if text.withCString({ inet_pton(AF_INET6, $0, &v6) }) == 1 {
+            let bytes = withUnsafeBytes(of: &v6) { Array($0) }
+            // Only global unicast (2000::/3), which leaves out ::, ::1,
+            // link-local, unique-local, multicast and IPv4-mapped addresses.
+            guard bytes[0] & 0xe0 == 0x20 else { return .rejected("not a public address") }
+            var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            inet_ntop(AF_INET6, &v6, &buffer, socklen_t(INET6_ADDRSTRLEN))
+            return .v6(String(cString: buffer))
+        }
+        return .rejected("not an IP address")
+    }
 }
 
 public enum TunnelStatus {

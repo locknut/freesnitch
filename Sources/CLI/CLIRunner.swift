@@ -486,7 +486,37 @@ final class CLIRunner {
         case .blocklists(let refresh):
             return refresh ? try await refreshBlocklists() : try await listBlocklists()
         case .blocklist(let id, let enabled): return try await setBlocklist(id: id, enabled: enabled)
+        case .vpnProbes(let action): return try await vpnProbes(action)
         }
+    }
+
+    private func vpnProbes(_ action: VPNProbesCommand) async throws -> CommandResult {
+        let helper = CLIHelperClient()
+        _ = try await helper.prepare()
+        let command: ProfileCommand
+        switch action {
+        case .show: command = .snapshot
+        case .set(let addresses): command = .setTunnelProbes(addresses: addresses)
+        case .reset: command = .setTunnelProbes(addresses: nil)
+        }
+        let snapshot = try await helper.profileCommand(command)
+        guard let status = snapshot.tunnelProbes else {
+            throw CLIError(.helperVersionMismatch,
+                           message: "The running helper does not report VPN probe addresses.",
+                           remediation: "Run `\(AppConstants.helperKickstartCommand)` so the helper from the installed app runs.")
+        }
+        let source: String
+        switch status.source {
+        case .standard: source = "the standard addresses"
+        case .custom: source = "set on this Mac"
+        case .managed: source = "set by your organization (MDM)"
+        }
+        let changed: Bool
+        if case .show = action { changed = false } else { changed = true }
+        let value = status.addresses.joined(separator: ", ")
+        let report = SettingReport(key: TunnelProbeSettings.settingKey, label: "VPN probe addresses",
+                                   value: value, changed: changed, detail: status.source.rawValue)
+        return CommandResult(data: report, human: "VPN probe addresses (\(source)): \(value)")
     }
 
     private func helperSettings(_ action: HelperSettingsCommand) async throws -> CommandResult {

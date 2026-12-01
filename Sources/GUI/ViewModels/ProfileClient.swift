@@ -159,6 +159,17 @@ final class ProfileClient: ObservableObject {
             snapshot.tunnelTriggers = triggers
         case .removeTunnelTrigger(let id):
             snapshot.tunnelTriggers = (snapshot.tunnelTriggers ?? []).filter { $0.id != id }
+        case .setTunnelProbes(let addresses):
+            guard let addresses else {
+                snapshot.tunnelProbes = TunnelProbeStatus(addresses: TunnelProbe.standard.addresses, source: .standard)
+                break
+            }
+            do {
+                let probe = try TunnelProbe(addresses: addresses)
+                snapshot.tunnelProbes = TunnelProbeStatus(addresses: probe.addresses, source: .custom)
+            } catch {
+                return error.localizedDescription
+            }
         }
         for index in snapshot.profiles.indices {
             snapshot.profiles[index].isActive = snapshot.profiles[index].name == snapshot.activeProfile
@@ -330,6 +341,12 @@ final class ProfileClient: ObservableObject {
 
     func removeTunnelTrigger(id: String) {
         send(.removeTunnelTrigger(id: id))
+    }
+
+    /// Sets the VPN probe addresses, or with nil goes back to the standard
+    /// ones. The completion gets the helper's refusal, if any.
+    func setTunnelProbes(_ addresses: [String]?, completion: @escaping (Bool, String?) -> Void) {
+        send(.setTunnelProbes(addresses: addresses), completion: completion)
     }
 
     func dismissNotice() {

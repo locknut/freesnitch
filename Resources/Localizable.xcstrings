@@ -15347,6 +15347,96 @@
           }
         }
       }
+    },
+    "VPN detection" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обнаружение VPN"
+          }
+        }
+      }
+    },
+    "Probe addresses" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверочные адреса"
+          }
+        }
+      }
+    },
+    "Public IP addresses, separated by commas" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Публичные IP-адреса через запятую"
+          }
+        }
+      }
+    },
+    "Use Defaults" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По умолчанию"
+          }
+        }
+      }
+    },
+    "The probe addresses live in the privileged helper, so they can be changed once an up-to-date helper is connected." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверочные адреса хранятся в привилегированном помощнике, поэтому их можно изменить, когда подключён актуальный помощник."
+          }
+        }
+      }
+    },
+    "VPN triggers count a VPN as connected only while every one of these addresses is routed through its tunnel. Nothing is sent to them." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Условия VPN считают VPN подключённым, только пока каждый из этих адресов маршрутизируется через его туннель. На эти адреса ничего не отправляется."
+          }
+        }
+      }
+    },
+    "Set by your organization." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Задано вашей организацией."
+          }
+        }
+      }
+    },
+    "Use Defaults goes back to %@." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«По умолчанию» вернёт %@."
+          }
+        }
+      }
+    },
+    "Change them only if a VPN you use leaves one of these out of its tunnel. Give public addresses, at least one IPv4." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Меняйте их, только если ваш VPN не пропускает один из этих адресов через туннель. Укажите публичные адреса, хотя бы один IPv4."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

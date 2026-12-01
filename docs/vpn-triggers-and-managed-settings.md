@@ -16,6 +16,14 @@ This works like "use this here". A network binding activates a profile on a netw
 2. **The interface is up.**
 3. **Default traffic goes through it.** The kernel routes every IPv4 probe address through that interface: 1.1.1.1, 8.8.8.8 and 208.67.222.222. It must also route every IPv6 probe address that has a route at all: 2606:4700:4700::1111 and 2001:4860:4860::8888.
 
+**Changing the probe addresses.** Use other addresses when a VPN deliberately leaves one of the standard ones out of its tunnel (for example a split-tunnel exclusion for 1.1.1.1); otherwise that VPN never counts as connected. Give public addresses, at least one IPv4 and at most 8 of each family, that every VPN a trigger names routes through its tunnel. Private, shared (100.64.0.0/10), loopback, link-local and multicast addresses are refused, because VPNs route those for their own reasons. The addresses can be set in three places; MDM's take precedence, then this Mac's, then the standard ones:
+
+- **Settings → General → VPN detection.** **Use Defaults** goes back to the standard addresses.
+- **The CLI:** `freesnitch settings vpn-probes`, `freesnitch settings vpn-probes set 1.1.1.1 9.9.9.9`, `freesnitch settings vpn-probes reset`.
+- **MDM:** the `VPNProbeAddresses` key (below). While it is set, the other two show the managed addresses and refuse changes.
+
+A change is read at once: the VPN state is evaluated again with the new addresses, and a resulting switch still goes through the timing below.
+
 The route choice is read by connecting an unbound UDP socket, which sends no packets, so no other process can disturb the reading. Some VPN clients publish their tunnel without a VPN entry; they are found too. Services are identified by their service id, never by `utun` number. The list also includes VPNs seen earlier, shown as "not connected", because some clients remove their service when they disconnect.
 
 **Tunnels with no service.** A tunnel interface that passes all three conditions but belongs to no service counts for "any VPN" and "no VPN" only. Such tunnels are typically set up by command-line tools such as `wg-quick` or `openvpn`. An idle tunnel, or one without an address, does not count.
@@ -50,6 +58,7 @@ The helper reads `/Library/Managed Preferences/io.isaaclins.freesnitch.plist`, w
 | `VPNTriggers` | array of `{Profile, When, Service?}` | `When` is `connected` or `disconnected`; leave out `Service` for any VPN |
 | `LockSettings` | bool | A profile chosen by a managed trigger cannot be overridden by hand |
 | `HelperDeliversPolicy` | bool | The helper delivers policy to the extension even without triggers |
+| `VPNProbeAddresses` | array of strings | The probe addresses VPN triggers use, IPv4 and IPv6 mixed; at least one public IPv4. Replaces the standard and the user's addresses |
 
 **Precedence and locking.**
 

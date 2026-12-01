@@ -28,6 +28,8 @@ public enum ProfileCommand: Codable, Sendable {
     /// the triggers to the current VPN state at once.
     case setTunnelTrigger(TunnelTrigger)
     case removeTunnelTrigger(id: String)
+    /// The VPN probe addresses; nil goes back to the standard ones.
+    case setTunnelProbes(addresses: [String]?)
 }
 
 /// A complete view of profile state. Every command answers with the same
@@ -58,6 +60,9 @@ public struct ProfileSnapshot: Codable, Sendable {
     public var pendingTunnelProfile: String?
     /// True when MDM sets the triggers, so the app shows them read-only.
     public var tunnelTriggersManaged: Bool?
+    /// The VPN probe addresses in force and where they came from. Nil from a
+    /// helper that predates them.
+    public var tunnelProbes: TunnelProbeStatus?
 
     public init(profiles: [Profile],
                 activeProfile: String,
@@ -181,6 +186,11 @@ public final class ProfileCommandService: @unchecked Sendable {
     public var tunnelTriggersManaged: (() -> Bool)?
     /// The VPN services the helper sees; reported in every snapshot.
     public var tunnelServices: (() -> [TunnelService])?
+    /// The VPN probe addresses in force; reported in every snapshot.
+    public var tunnelProbeStatus: (() -> TunnelProbeStatus)?
+    /// Stores the user's VPN probe addresses (nil: the standard ones) and
+    /// puts the result in force. Throws when MDM sets them or they are invalid.
+    public var setTunnelProbes: (([String]?) throws -> Void)?
 
     public init(store: RuleStore, coordinator: ProfileCoordinator) {
         self.store = store
@@ -260,6 +270,9 @@ public final class ProfileCommandService: @unchecked Sendable {
             try coordinator.setTunnelTrigger(trigger)
         case .removeTunnelTrigger(let id):
             try coordinator.removeTunnelTrigger(id: id)
+        case .setTunnelProbes(let addresses):
+            guard let setTunnelProbes else { throw TunnelProbeCommandError.unsupported }
+            try setTunnelProbes(addresses)
         }
         return try snapshot()
     }
@@ -287,12 +300,33 @@ public final class ProfileCommandService: @unchecked Sendable {
             tunnelConnected: coordinator.currentTunnelConnected.map { $0.sorted() },
             pendingTunnelProfile: coordinator.pendingTunnelSwitch?.profile,
             tunnelTriggersManaged: tunnelTriggersManaged?() ?? false
-        )
+        ).withTunnelProbes(tunnelProbeStatus?())
     }
 
     private func notePolicyChange() {
         guard let policy = try? store.activeProfilePolicy() else { return }
         onBlocklistsChanged?()
         onPolicyChanged?(policy)
+    }
+}
+
+/// Why a VPN probe change was refused before it reached the store.
+public enum TunnelProbeCommandError: Error, Equatable, LocalizedError {
+    case unsupported
+    case managedByOrganization
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupported: return "this helper cannot change the VPN probe addresses"
+        case .managedByOrganization: return "the VPN probe addresses are managed by your organization"
+        }
+    }
+}
+
+extension ProfileSnapshot {
+    func withTunnelProbes(_ status: TunnelProbeStatus?) -> ProfileSnapshot {
+        var copy = self
+        copy.tunnelProbes = status
+        return copy
     }
 }
