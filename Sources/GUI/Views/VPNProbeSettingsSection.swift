@@ -51,7 +51,7 @@ struct VPNProbeSettingsSection: View {
         let rule = String(localized: "VPN triggers count a VPN as connected only while every one of these addresses is routed through its tunnel. Nothing is sent to them.")
         switch status.source {
         case .managed:
-            return rule + " " + String(localized: "Set by your organization.")
+            return rule + " " + String(localized: "Managed by your organization.")
         case .custom:
             return rule + " " + String(localized: "Use Defaults goes back to \(status.defaults.joined(separator: ", ")).")
         case .standard:

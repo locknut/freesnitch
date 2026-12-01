@@ -15408,16 +15408,6 @@
         }
       }
     },
-    "Set by your organization." : {
-      "localizations" : {
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Задано вашей организацией."
-          }
-        }
-      }
-    },
     "Use Defaults goes back to %@." : {
       "localizations" : {
         "ru" : {
