@@ -82,7 +82,9 @@ final class FakeExtension: NSObject, ProviderCommunication, NSXPCListenerDelegat
     var held: (UInt64, UInt64)?
     var checks = 0
     var deliveries: [Data] = []
+    var refuseUntil = Date.distantPast
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection c: NSXPCConnection) -> Bool {
+        if Date() < refuseUntil { return false }
         c.exportedInterface = NSXPCInterface(with: ProviderCommunication.self)
         c.exportedObject = self
         c.resume()
@@ -156,6 +158,16 @@ let unread = FakeExtension()
 let p3 = pusher(unread, enabled: true, readable: false)
 p3.push(); settle(1)
 check("an unreadable policy is not sent", unread.counts.1 == 0)
+
+// An extension not reachable yet (starting at boot) gets the policy within
+// seconds of coming up, not at the next 15 s check.
+let late = FakeExtension()
+late.refuseUntil = Date().addingTimeInterval(4)
+let p4 = pusher(late, enabled: true)
+p4.start()
+let deadline = Date().addingTimeInterval(9)
+while late.counts.1 == 0, Date() < deadline { settle(0.1) }
+check("an extension that comes up late gets the policy within seconds", late.counts.1 == 1)
 
 if failures > 0 { exit(1) }
 SWIFT
