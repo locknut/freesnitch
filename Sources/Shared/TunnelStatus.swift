@@ -135,7 +135,7 @@ public struct TunnelEnvironment {
 /// The probe addresses whose routes decide which interface owns the default
 /// route. A route lookup sends nothing; the addresses only have to be public,
 /// unrelated to each other, and outside any range a VPN deliberately
-/// excludes. `standard` is used unless the user sets others
+/// excludes. `standard` is used unless the user or MDM set others
 /// (`TunnelProbeSettings`), for a VPN that excludes one of them on purpose.
 public struct TunnelProbe: Equatable, Hashable, Sendable, Codable {
     public let ipv4: [String]
@@ -163,7 +163,7 @@ public struct TunnelProbe: Equatable, Hashable, Sendable, Codable {
         public var errorDescription: String? { reason }
     }
 
-    /// Probe addresses from a list a user gave, in any order and
+    /// Probe addresses from a list a user or MDM gave, in any order and
     /// either family. Each must be a public unicast address; at least one
     /// must be IPv4, and duplicates are dropped. Throws with the first
     /// problem, so nothing is half applied.

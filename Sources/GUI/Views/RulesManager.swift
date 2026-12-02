@@ -327,8 +327,8 @@ struct RulesManagerView: View {
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .disabled(state.enforcementChangePending || !state.helperConnected)
-            .help(EnforcementControl.help)
+            .disabled(state.enforcementChangePending || !state.helperConnected || state.enforcementIsManaged)
+            .help(state.enforcementIsManaged ? String(localized: "Managed by your organization.") : EnforcementControl.help)
             enforcementCaption
         }
         .padding(.vertical, 2)
@@ -832,17 +832,21 @@ struct RulesManagerView: View {
             Button("New Rule…") { openRuleEditor(for: nil) }
                 .disabled(!state.helperConnected)
         } else {
+            let anyManaged = rules.contains { isManagedRule($0) }
             if rules.count == 1, let rule = rules.first {
                 Button("Edit Rule\u{2026}") { openRuleEditor(editing: rule) }
-                    .disabled(!state.helperConnected)
+                    .disabled(!state.helperConnected || anyManaged)
                 Divider()
             }
-            if rules.contains(where: { !$0.enabled }) {
+            if anyManaged {
+                Text("Managed by your organization")
+            }
+            if !anyManaged, rules.contains(where: { !$0.enabled }) {
                 Button("Enable") {
                     for rule in rules where !rule.enabled { toggleRule(rule) }
                 }
             }
-            if rules.contains(where: { $0.enabled }) {
+            if !anyManaged, rules.contains(where: { $0.enabled }) {
                 Button("Disable") {
                     for rule in rules where rule.enabled { toggleRule(rule) }
                 }
@@ -860,7 +864,7 @@ struct RulesManagerView: View {
                         }
                     }
                 }
-                .disabled(!state.helperConnected)
+                .disabled(!state.helperConnected || anyManaged)
             }
             Divider()
             if rules.count == 1, let rule = rules.first {
@@ -875,6 +879,7 @@ struct RulesManagerView: View {
                 pendingRemovalIDs = Set(rules.map(\.id))
                 showingRemoveConfirmation = true
             }
+            .disabled(anyManaged)
         }
     }
 
@@ -1099,6 +1104,14 @@ struct RulesManagerView: View {
                 if let n = r.notes, !n.isEmpty { infoField("Notes", n) }
             }
             internetAccessPolicyDetails(for: r)
+            if isManagedRule(r) {
+                Section {
+                    Label("Managed by your organization. It cannot be edited, disabled or removed here.",
+                          systemImage: "building.2")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             // The actions belong inside the form. Sitting below it, they were
             // the only thing standing on the bare window background, which read
             // as a black strip pasted under the inspector.
@@ -1128,18 +1141,26 @@ struct RulesManagerView: View {
 
     private func editButton(_ r: Rule) -> some View {
         Button("Edit\u{2026}") { openRuleEditor(editing: r) }
-            .disabled(!state.helperConnected)
+            .disabled(!state.helperConnected || isManagedRule(r))
             .fixedSize()
     }
 
     private func enableButton(_ r: Rule) -> some View {
         Button(r.enabled ? "Disable" : "Enable") { toggleRule(r) }
+            .disabled(isManagedRule(r))
             .fixedSize()
     }
 
     private func removeButton(_ r: Rule) -> some View {
         Button("Remove\u{2026}", role: .destructive) { confirmRemoval(of: [r.id]) }
+            .disabled(isManagedRule(r))
             .fixedSize()
+    }
+
+    /// A rule MDM set, or one in a profile whose rules MDM locks: the helper
+    /// refuses any change to it, so the controls that would try are off.
+    private func isManagedRule(_ r: Rule) -> Bool {
+        profileClient.snapshot?.managedLocks?.isLocked(r) == true
     }
 
     @ViewBuilder
@@ -1604,7 +1625,8 @@ struct RulesManagerView: View {
     }
 
     private func setRulesEnabled(_ enabled: Bool) {
-        let rules = selectedRules
+        // Rules MDM set are skipped; the helper would refuse them.
+        let rules = selectedRules.filter { !isManagedRule($0) }
         guard !rules.isEmpty else { return }
 
         func updateNext(_ index: Int) {
@@ -1640,7 +1662,10 @@ struct RulesManagerView: View {
     }
 
     /// One door for every removal, so the question is always asked.
-    private func confirmRemoval(of ids: Set<UUID>) {
+    private func confirmRemoval(of requested: Set<UUID>) {
+        // Rules MDM set, or in a profile MDM locks, are never offered for removal.
+        let locked = Set(state.rules.filter(isManagedRule).map(\.id))
+        let ids = requested.filter { !locked.contains($0) && profileClient.snapshot?.managedLocks?.isManagedRule($0) != true }
         guard !ids.isEmpty else { return }
         pendingRemovalIDs = ids
         showingRemoveConfirmation = true

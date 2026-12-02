@@ -603,6 +603,7 @@ final class CLIRunner {
         switch status.source {
         case .standard: source = "the standard addresses"
         case .custom: source = "set on this Mac"
+        case .managed: source = "set by your organization (MDM)"
         }
         let changed: Bool
         if case .show = action { changed = false } else { changed = true }

@@ -191,10 +191,13 @@ struct SettingsView: View {
                     // traffic" here and "Blocklists" there, and this copy
                     // ignored both the pending and the failed state (#139).
                     Toggle(EnforcementControl.title, isOn: $state.enforcementEnabled)
-                        .disabled(!state.helperConnected || state.enforcementChangePending)
+                        .disabled(!state.helperConnected || state.enforcementChangePending || state.enforcementIsManaged)
                         .help(state.helperConnected
                               ? EnforcementControl.help
                               : String(localized: "Approve the FreeSnitch helper to change this."))
+                    if state.enforcementIsManaged {
+                        Text("Managed by your organization.").font(.caption).foregroundColor(.secondary)
+                    }
                     if state.enforcementChangePending {
                         Label("Applying…", systemImage: "clock")
                             .font(.caption).foregroundStyle(.secondary)
@@ -213,6 +216,10 @@ struct SettingsView: View {
                         ForEach(AppMode.allCases, id: \.self) { mode in
                             Label(mode.title, systemImage: mode.symbol).tag(mode)
                         }
+                    }
+                    .disabled(state.activeProfileModeIsManaged)
+                    if state.activeProfileModeIsManaged {
+                        Text("Managed by your organization.").font(.caption).foregroundColor(.secondary)
                     }
                     if let scope = state.modeOwnerDescription {
                         Text(scope).font(.caption).foregroundColor(.secondary)

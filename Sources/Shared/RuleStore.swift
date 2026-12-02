@@ -380,8 +380,10 @@ public final class RuleStore: @unchecked Sendable {
         for p in defaults { try insertProfileIfMissing(p) }
     }
 
-    private func seedBlocklists() throws {
-        let defaults: [BlocklistInfo] = [
+    /// The blocklists every database starts with. They come back on every
+    /// open if deleted, so managed settings deselect them rather than delete
+    /// them (ManagedPolicySync).
+    public static let builtInBlocklists: [BlocklistInfo] = [
             BlocklistInfo(name: "1Hosts (Lite)", url: "https://o0.pages.dev/Lite/hosts.txt"),
             BlocklistInfo(name: "OISD (small)", url: "https://small.oisd.nl/"),
             BlocklistInfo(name: "StevenBlack unified", url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"),
@@ -394,8 +396,10 @@ public final class RuleStore: @unchecked Sendable {
             BlocklistInfo(name: "URLhaus", url: "https://urlhaus.abuse.ch/downloads/hostfile/"),
             BlocklistInfo(name: "Anti-PopAds", url: "https://raw.githubusercontent.com/Yhonay/antipopads/master/hosts"),
             BlocklistInfo(name: "Peter Lowe", url: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext")
-        ]
-        for b in defaults { try insertBlocklistIfMissing(b) }
+    ]
+
+    private func seedBlocklists() throws {
+        for b in Self.builtInBlocklists { try insertBlocklistIfMissing(b) }
     }
 
     /// The signing team a bundle-id rule is bound to (#364). Older databases

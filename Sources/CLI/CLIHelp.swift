@@ -344,6 +344,7 @@ enum CLIHelp {
 
     Give public addresses, at least one IPv4, at most 8 of each family. They
     replace the current ones. reset goes back to the standard addresses.
+    While MDM sets VPNProbeAddresses, changes here are refused.
 
     Examples:
       freesnitch settings vpn-probes

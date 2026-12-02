@@ -181,7 +181,7 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
     private let profileQueue = DispatchQueue(label: "io.isaaclins.freesnitch.profiles", qos: .userInitiated)
     /// Watches which VPN services own the default route. Always running,
     /// because it only observes; it switches profiles only when a VPN
-    /// trigger the user created matches the state it settles.
+    /// trigger the user or MDM created matches the state it settles.
     private let tunnelMonitor = TunnelMonitor()
     /// For listing the VPN services in the app while the monitor is off
     /// (no triggers): read on demand, nothing remembered.
@@ -196,6 +196,15 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
     /// Delivers policy to the network extension without the app, while a
     /// helper-driven feature needs it. Set once in `init`.
     private var extensionPusher: ExtensionPolicyPusher?
+    /// MDM-managed settings (`/Library/Managed Preferences`). `.none` until
+    /// the watcher has read them, and whenever no profile delivers any.
+    private let managedWatcher = ManagedPreferencesWatcher()
+    private let managedLock = NSLock()
+    private var managedStorage = ManagedPreferences.none
+    private var managed: ManagedPreferences {
+        managedLock.lock(); defer { managedLock.unlock() }
+        return managedStorage
+    }
     private let dns = DNSProxy()
     private let netmon = NetMonitor()
     private let recentNames = RecentHostNames()
@@ -435,12 +444,35 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             },
             isEnabled: { [weak self] in self?.helperDeliversPolicy() ?? false })
 
+        // Managed VPN triggers replace the stored ones, and cannot be changed
+        // from the app while they are managed.
+        let storeRef = store
+        profileCoordinator.tunnelTriggers = { [weak self] in
+            if let managed = self?.managed.tunnelTriggers { return managed }
+            return try storeRef.tunnelTriggers()
+        }
+        profileCoordinator.triggerEditRefusal = { [weak self] in
+            self?.managed.tunnelTriggers != nil ? "VPN triggers are set by MDM" : nil
+        }
+        // With LockSettings, a profile a managed trigger chose stays until
+        // another trigger wins; the user cannot pick another.
+        profileCoordinator.userSwitchRefusal = { [weak self] in
+            guard let self else { return nil }
+            let managed = self.managed
+            guard managed.lockSettings, let triggers = managed.tunnelTriggers,
+                  let connected = self.profileCoordinator.currentTunnelConnected,
+                  TunnelTrigger.winner(triggers, connected: connected) != nil else { return nil }
+            return "the profile follows a VPN trigger set by MDM"
+        }
+        profiles.tunnelTriggersManaged = { [weak self] in self?.managed.tunnelTriggers != nil }
+        profiles.managedLocks = { [weak self] in self?.managedLocks() ?? .none }
         profiles.tunnelProbeStatus = { [weak self] in
             self?.resolvedTunnelProbe().status ?? TunnelProbeStatus(addresses: TunnelProbe.standard.addresses, source: .standard)
         }
         // Runs on profileQueue, like every profile command.
         profiles.setTunnelProbes = { [weak self] addresses in
             guard let self else { return }
+            guard self.managed.tunnelProbe == nil else { throw TunnelProbeCommandError.managedByOrganization }
             try TunnelProbeSettings.save(addresses, in: self.store)
             self.applyTunnelProbes()
         }
@@ -459,11 +491,70 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             }
             return services
         }
+        managedWatcher.onChange = { [weak self] prefs in
+            self?.profileQueue.async { self?.applyManaged(prefs) }
+        }
     }
 
-    /// The VPN probe addresses in force: the user's, else the standard ones.
+    /// Applies a new version of the managed preferences: profiles, bindings
+    /// and rules into the store, then the VPN triggers against the current
+    /// VPN state, then the policy republished. Runs on `profileQueue`.
+    private func applyManaged(_ prefs: ManagedPreferences) {
+        managedLock.lock()
+        managedStorage = prefs
+        managedLock.unlock()
+        applyTunnelProbes()
+        do {
+            let outcome = try ManagedPolicySync.apply(prefs, to: store)
+            for problem in outcome.problems {
+                PSLog.error(PSLog.helper, "Managed preferences: \(problem)")
+            }
+            if !outcome.purgedProfiles.isEmpty || outcome.purgedRules > 0 || !outcome.purgedBlocklists.isEmpty
+                || outcome.deselectedBlocklists > 0 {
+                PSLog.notice(PSLog.helper, "Managed preferences purged \(public: outcome.purgedProfiles.count) profile(s), \(public: outcome.purgedRules) rule(s) and \(public: outcome.purgedBlocklists.count) blocklist(s), and took \(public: outcome.deselectedBlocklists) blocklist choice(s) out of profiles")
+            }
+            if !outcome.purgedBlocklists.isEmpty || outcome.deselectedBlocklists > 0 {
+                blocklists.rebuildFromStore()
+            }
+            if outcome.policyChanged || !outcome.createdProfiles.isEmpty {
+                PSLog.info(PSLog.helper, "Managed rules applied: \(public: outcome.addedRules) added or updated, \(public: outcome.removedRules) removed; profiles created: \(outcome.createdProfiles)")
+                republishActivePolicy()
+            }
+        } catch {
+            PSLog.error(PSLog.helper, "Managed preferences could not be applied: \(error: error)")
+        }
+        profileCoordinator.reapplyTunnelState()
+        updateTunnelMonitoring()
+        extensionPusher?.push()
+        applyManagedEnforcement()
+    }
+
+    /// Puts enforcement where MDM's `Enforcement` key says, if it says. When
+    /// the key goes away, enforcement stays as it is and is the user's again.
+    private func applyManagedEnforcement() {
+        guard let wanted = managed.enforcement else { return }
+        let pfOn = pf.isLoaded, dnsOn = dns.listenerState.running
+        // Already there: fully on, or fully off.
+        if wanted ? (pfOn && dnsOn) : (!pfOn && !dnsOn) { return }
+        let (ok, message) = enforcement.setEnabled(wanted, steps: enforcementSteps)
+        if ok {
+            PSLog.notice(PSLog.helper, "Managed preferences: enforcement turned \(public: wanted ? "on" : "off")")
+        } else {
+            PSLog.error(PSLog.helper, "Managed preferences: enforcement could not be turned \(public: wanted ? "on" : "off"): \(message ?? "unknown error")")
+        }
+    }
+
+    /// What MDM set and the user cannot change. The managed rules are the
+    /// ones ManagedPolicySync recorded as stored.
+    private func managedLocks() -> ManagedLocks {
+        ManagedLocks(managed, ruleIDs: ManagedPolicySync.managedRuleIDs(in: store))
+    }
+
+    /// The VPN probe addresses in force: MDM's, else the user's, else the
+    /// standard ones.
     private func resolvedTunnelProbe() -> (probe: TunnelProbe, status: TunnelProbeStatus) {
-        let resolved = TunnelProbeStatus.resolve(custom: TunnelProbeSettings.stored(in: store))
+        let resolved = TunnelProbeStatus.resolve(managed: managed.tunnelProbe,
+                                                 custom: TunnelProbeSettings.stored(in: store))
         return (resolved.0, resolved.1)
     }
 
@@ -483,7 +574,7 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
     /// feature that changes policy without the app is turned on, so nothing
     /// changes for anyone who uses neither.
     private func helperDeliversPolicy() -> Bool {
-        (try? profileCoordinator.tunnelTriggers())?.isEmpty == false
+        managed.helperDeliversPolicy || ((try? profileCoordinator.tunnelTriggers())?.isEmpty == false)
     }
 
     func start() {
@@ -508,6 +599,8 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
                 self.startGatewayWatchingIfNeeded()
             }
         }
+        // Managed settings first, so the first VPN state is judged by them.
+        managedWatcher.start()
         profileQueue.async { self.applyTunnelProbes() }
         profileQueue.async { self.updateTunnelMonitoring() }
         startTunnelRetries()
@@ -524,7 +617,7 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
 
     /// Watches VPNs only while a trigger exists: without one nothing reads or
     /// remembers VPN state. Runs on `profileQueue`; called at start, after a
-    /// trigger command.
+    /// trigger command, and after managed preferences change.
     private func updateTunnelMonitoring() {
         let wanted = (try? profileCoordinator.tunnelTriggers())?.isEmpty == false
         if wanted, !tunnelMonitor.isRunning {
@@ -949,8 +1042,21 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
     /// state made pf and the DNS proxy enforce every profile's rules
     /// (issue #184).
     private func mutatePolicy(_ change: (inout RuleStore.PolicyDraft) throws -> Void) throws -> SharedRuleBridge.Snapshot {
-        try policyQueue.sync {
-            let state = try store.mutateActivePolicy(change)
+        // Read before the store's transaction opens: reading the store from
+        // inside it would wait on itself.
+        let locks = managedLocks()
+        return try policyQueue.sync {
+            // Nothing a client sends may alter what MDM set: a managed rule,
+            // or the mode of a profile whose mode MDM sets. MDM's own changes
+            // go through ManagedPolicySync, not through here.
+            let state = try store.mutateActivePolicy { draft in
+                let before = draft.rules
+                try change(&draft)
+                if let refusal = locks.ruleChangeRefusal(before: before, after: draft.rules)
+                    ?? draft.activeProfileMode.flatMap({ locks.modeRefusal(profileName: draft.activeProfileName, mode: $0) }) {
+                    throw ProfileValidationError.managedByOrganization(refusal)
+                }
+            }
             teamlessBundleIds = nil
             fruitlessSightings.removeAll()
             adoptLocked(state)
@@ -1033,6 +1139,8 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             broadcast { client in
                 client.notifyLog(level: "info", message: AppConstants.profilePolicyChangedLogMessage)
             }
+        } catch let refusal as ProfileValidationError {
+            reply(false, refusal.localizedDescription)
         } catch {
             reply(false, "could not persist mode: \(error)")
         }
@@ -1123,10 +1231,19 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             // the transaction, and every rule it deletes is logged by ID.
             var plan: RuleImportPlan?
             do {
+                let locks = managedLocks()
+                var kept = 0
                 _ = try mutatePolicy { draft in
+                    let before = draft.rules
                     plan = try RuleImportPlan.apply(imported: rules,
                                                     confirmedIDs: Set(expectedRemovedIDs),
                                                     to: &draft)
+                    // An import never changes what MDM set; those rules stay
+                    // as they are, and the rest of the file is imported.
+                    kept = locks.restoreManagedRules(from: before, into: &draft.rules)
+                }
+                if kept > 0 {
+                    PSLog.notice(PSLog.helper, "rule import left \(public: kept) rule(s) set by MDM unchanged")
                 }
             } catch let conflict as RuleImportConflict {
                 PSLog.error(PSLog.helper, "rule import refused: \(public: conflict.localizedDescription)")
@@ -1181,6 +1298,11 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
 
     func removeRule(idString: String, reply: @escaping (Bool, String?) -> Void) {
         guard let id = UUID(uuidString: idString) else { reply(false, "bad uuid"); return }
+        // MDM put it there and would put it back; say so instead.
+        if ManagedPolicySync.managedRuleIDs(in: store).contains(id) {
+            reply(false, ProfileValidationError.managedByOrganization("this rule is set by MDM").localizedDescription)
+            return
+        }
         do {
             _ = try mutatePolicy { draft in
                 draft.rules.removeAll { $0.id == id }
@@ -1191,6 +1313,8 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
                 return
             }
             reply(true, nil)
+        } catch let refusal as ProfileValidationError {
+            reply(false, refusal.localizedDescription)
         } catch {
             reply(false, "\(error)")
         }
@@ -1232,6 +1356,11 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
     func setEnforcementEnabled(_ enabled: Bool, reply: @escaping (Bool, String?) -> Void) {
         let requestedState = enabled ? "on" : "off"
         PSLog.error(PSLog.helper, "AUDIT: enforcement \(public: requestedState) requested")
+        if let refusal = managedLocks().enforcementRefusal(enabled: enabled) {
+            PSLog.notice(PSLog.helper, "enforcement \(public: requestedState) refused: \(refusal)")
+            reply(false, ProfileValidationError.managedByOrganization(refusal).localizedDescription)
+            return
+        }
         let (ok, message) = enforcement.setEnabled(enabled, steps: enforcementSteps)
         reply(ok, message)
     }
@@ -1402,6 +1531,10 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
 
     func installPF(reply: @escaping (Bool, String?) -> Void) {
         PSLog.error(PSLog.helper, "AUDIT: pf install requested")
+        if let refusal = managedLocks().enforcementRefusal(enabled: true) {
+            reply(false, ProfileValidationError.managedByOrganization(refusal).localizedDescription)
+            return
+        }
         let (ok, message) = enforcement.serialized { () -> (Bool, String?) in
             do {
                 try pf.install(rules: dns.rules)
@@ -1417,6 +1550,10 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
 
     func uninstallPF(reply: @escaping (Bool, String?) -> Void) {
         PSLog.error(PSLog.helper, "AUDIT: pf uninstall requested")
+        if let refusal = managedLocks().enforcementRefusal(enabled: false) {
+            reply(false, ProfileValidationError.managedByOrganization(refusal).localizedDescription)
+            return
+        }
         let (ok, message) = enforcement.serialized { () -> (Bool, String?) in
             do {
                 try pf.uninstall()
@@ -1432,6 +1569,10 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
 
     func flushAll(reply: @escaping (Bool, String?) -> Void) {
         PSLog.error(PSLog.helper, "AUDIT: firewall flush requested")
+        if let refusal = managedLocks().enforcementRefusal(enabled: false) {
+            reply(false, ProfileValidationError.managedByOrganization(refusal).localizedDescription)
+            return
+        }
         let (ok, message) = enforcement.serialized { () -> (Bool, String?) in
             do {
                 try pf.uninstall()

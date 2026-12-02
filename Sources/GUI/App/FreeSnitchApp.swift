@@ -128,6 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func removeNetworkExtensionAndExit() {
         NSApp.setActivationPolicy(.accessory)
+        if ManagedPreferences.uninstallIsDisabled() {
+            FileHandle.standardError.write(Data("FreeSnitch could not remove its network extension: uninstall is turned off by your organization\n".utf8))
+            exit(1)
+        }
         removalAnswer = systemExtension.$uninstallState
             .receive(on: DispatchQueue.main)
             .sink { answer in

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # The VPN probe addresses: the public addresses whose routes decide whether a
 # VPN owns the default route (see TunnelStatus). The standard ones are used
-# unless the user (Settings, `freesnitch settings vpn-probes`) sets others,
-# for a VPN that leaves one of the standard addresses out of its tunnel on
-# purpose.
+# unless the user (Settings, `freesnitch settings vpn-probes`) or MDM
+# (`VPNProbeAddresses`) set others, for a VPN that leaves one of the
+# standard addresses out of its tunnel on purpose.
 #
 # Compiles the shipping Sources/Shared code and checks validation, storage,
-# precedence, the profile command and the monitor picking up
+# precedence, the managed key, the profile command and the monitor picking up
 # new addresses; static checks pin the helper, CLI and Settings wiring.
 set -euo pipefail
 
@@ -18,10 +18,12 @@ fail() { printf 'tunnel probes: FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'tunnel probes: PASS: %s\n' "$*"; }
 
 HELPER="$ROOT/Sources/Helper/HelperService.swift"
-grep -Fq 'TunnelProbeStatus.resolve(custom: TunnelProbeSettings.stored(in: store))' "$HELPER" || fail "the helper does not use the stored addresses"
+grep -Fq 'TunnelProbeStatus.resolve(managed: managed.tunnelProbe' "$HELPER" || fail "the helper does not put MDM's addresses first"
 grep -Fq 'tunnelMonitor.setProbe(resolved.probe)' "$HELPER" || fail "the helper does not hand new addresses to the monitor"
+grep -Fq 'throw TunnelProbeCommandError.managedByOrganization' "$HELPER" || fail "the helper lets the user change MDM's addresses"
+grep -A4 'managedStorage = prefs' "$HELPER" | grep -Fq 'applyTunnelProbes()' || fail "a managed change does not apply the addresses"
 grep -Fq 'read(probe: .standard)' "$HELPER" && fail "the helper still reads VPN services with the standard addresses only"
-pass "the helper resolves and applies the addresses"
+pass "the helper resolves, applies and protects the addresses"
 grep -Fq 'case "vpn-probes"' "$ROOT/Sources/CLI/CLIParser.swift" || fail "the CLI has no settings vpn-probes"
 grep -Fq '.setTunnelProbes(addresses:' "$ROOT/Sources/CLI/CLIRunner.swift" || fail "the CLI does not send the change to the helper"
 grep -Fq 'VPNProbeSettingsSection(profileClient:' "$ROOT/Sources/GUI/Views/SettingsView.swift" || fail "Settings does not show VPN detection"
@@ -71,31 +73,52 @@ check("a stored value that no longer validates counts as unset, and is reported"
       TunnelProbeSettings.stored(in: store) == nil && TunnelProbeSettings.storedValueIsInvalid(in: store))
 try! TunnelProbeSettings.save(nil, in: store)
 
-// 3. Precedence: this Mac, then the standard ones.
+// 3. Precedence: MDM, then this Mac, then the standard ones.
 let custom = try! TunnelProbe(addresses: ["9.9.9.9"])
-check("standard when nobody set any", TunnelProbeStatus.resolve(custom: nil).1.source == .standard
-      && TunnelProbeStatus.resolve(custom: nil).0 == .standard)
-check("this Mac's over the standard ones", TunnelProbeStatus.resolve(custom: custom).0 == custom
-      && TunnelProbeStatus.resolve(custom: custom).1.source == .custom)
+let managedProbe = try! TunnelProbe(addresses: ["1.0.0.1", "8.8.4.4"])
+check("standard when nobody set any", TunnelProbeStatus.resolve(managed: nil, custom: nil).1.source == .standard
+      && TunnelProbeStatus.resolve(managed: nil, custom: nil).0 == .standard)
+check("this Mac's over the standard ones", TunnelProbeStatus.resolve(managed: nil, custom: custom).0 == custom
+      && TunnelProbeStatus.resolve(managed: nil, custom: custom).1.source == .custom)
+check("MDM's over this Mac's", TunnelProbeStatus.resolve(managed: managedProbe, custom: custom).0 == managedProbe
+      && TunnelProbeStatus.resolve(managed: managedProbe, custom: custom).1.source == .managed)
 check("the status always offers the standard ones as defaults",
-      TunnelProbeStatus.resolve(custom: custom).1.defaults == TunnelProbe.standard.addresses)
+      TunnelProbeStatus.resolve(managed: managedProbe, custom: nil).1.defaults == TunnelProbe.standard.addresses)
+
+// 4. MDM: VPNProbeAddresses.
+let parsed = try? ManagedPreferences.parse(["VPNProbeAddresses": ["1.0.0.1", "8.8.4.4"]])
+check("VPNProbeAddresses is read", parsed?.tunnelProbe == managedProbe)
+check("absent means not managed", (try? ManagedPreferences.parse([:]))?.tunnelProbe == nil)
+func refused(_ value: Any) -> Bool {
+    do { _ = try ManagedPreferences.parse(["VPNProbeAddresses": value]); return false } catch { return true }
+}
+check("a private address refuses the whole managed set", refused(["1.1.1.1", "10.0.0.1"]))
+check("not an array is refused", refused("1.1.1.1"))
+check("a non-text entry is refused", refused(["1.1.1.1", 7]))
+check("an IPv6-only list is refused", refused(["2606:4700:4700::1111"]))
 
 // 5. The profile command.
 let coordinator = ProfileCoordinator(store: store, watcher: GatewayMACWatcher(provider: NoGateway()))
 let service = ProfileCommandService(store: store, coordinator: coordinator)
 check("an older helper refuses the change instead of ignoring it",
       (try? service.execute(.setTunnelProbes(addresses: ["9.9.9.9"]))) == nil)
+var managedNow: TunnelProbe?
 var applied: [TunnelProbe] = []
-service.tunnelProbeStatus = { TunnelProbeStatus.resolve(custom: TunnelProbeSettings.stored(in: store)).1 }
+service.tunnelProbeStatus = { TunnelProbeStatus.resolve(managed: managedNow, custom: TunnelProbeSettings.stored(in: store)).1 }
 service.setTunnelProbes = { addresses in
+    guard managedNow == nil else { throw TunnelProbeCommandError.managedByOrganization }
     try TunnelProbeSettings.save(addresses, in: store)
-    applied.append(TunnelProbeStatus.resolve(custom: TunnelProbeSettings.stored(in: store)).0)
+    applied.append(TunnelProbeStatus.resolve(managed: managedNow, custom: TunnelProbeSettings.stored(in: store)).0)
 }
 check("the snapshot reports the standard addresses", (try? service.execute(.snapshot))?.tunnelProbes?.source == .standard)
 let afterSet = try? service.execute(.setTunnelProbes(addresses: ["9.9.9.9", "149.112.112.112"]))
 check("set: the snapshot reports them as this Mac's", afterSet?.tunnelProbes?.addresses == ["9.9.9.9", "149.112.112.112"]
       && afterSet?.tunnelProbes?.source == .custom && applied.last?.ipv4 == ["9.9.9.9", "149.112.112.112"])
 check("an invalid set is refused", (try? service.execute(.setTunnelProbes(addresses: ["192.168.0.1"]))) == nil)
+managedNow = managedProbe
+check("while MDM sets them, a change is refused", (try? service.execute(.setTunnelProbes(addresses: ["9.9.9.9"]))) == nil)
+check("and the snapshot shows MDM's", (try? service.execute(.snapshot))?.tunnelProbes?.source == .managed)
+managedNow = nil
 let afterReset = try? service.execute(.setTunnelProbes(addresses: nil))
 check("reset goes back to the standard ones", afterReset?.tunnelProbes?.source == .standard && applied.last == .standard)
 for command in [ProfileCommand.setTunnelProbes(addresses: nil), .setTunnelProbes(addresses: ["9.9.9.9"])] {

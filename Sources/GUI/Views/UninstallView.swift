@@ -100,10 +100,18 @@ final class UninstallFlowModel: ObservableObject {
         }
     }
 
-    func present() { isPresented = true }
+    /// MDM can turn the uninstall off (`DisableUninstall`); then nothing
+    /// here starts it.
+    var isDisabledByOrganization: Bool { ManagedPreferences.uninstallIsDisabled() }
+
+    func present() {
+        guard !isDisabledByOrganization else { return }
+        isPresented = true
+    }
 
     /// The one confirmed action. Everything after it runs by itself.
     func begin() {
+        guard !isDisabledByOrganization else { return }
         guard !DemoMode.isOn else {
             // Sample data only: the steps are shown, nothing is turned off or
             // removed on this Mac (#389).
@@ -309,6 +317,10 @@ struct UninstallView: View {
             }
             Button(flow.hasStarted ? "Continue Uninstalling…" : "Uninstall FreeSnitch…",
                    role: .destructive) { flow.present() }
+                .disabled(flow.isDisabledByOrganization)
+            if flow.isDisabledByOrganization {
+                Text("Managed by your organization.").font(.caption).foregroundColor(.secondary)
+            }
             Spacer(minLength: 0)
         }
         .padding(16)
