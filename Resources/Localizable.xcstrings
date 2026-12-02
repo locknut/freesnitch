@@ -15512,6 +15512,296 @@
         }
       }
     },
+    "%@ is connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ подключён"
+          }
+        }
+      }
+    },
+    "%@ is connected (not connected now)" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ подключён (сейчас не подключён)"
+          }
+        }
+      }
+    },
+    "%@ is not connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ не подключён"
+          }
+        }
+      }
+    },
+    "%@ is not connected (connected now)" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ не подключён (сейчас подключён)"
+          }
+        }
+      }
+    },
+    "a tunnel no VPN service names" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "туннель без службы VPN"
+          }
+        }
+      }
+    },
+    "Activate this profile when" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включать этот профиль, когда"
+          }
+        }
+      }
+    },
+    "Adding this moves the condition from %@." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При добавлении это условие будет снято с профиля %@."
+          }
+        }
+      }
+    },
+    "Any VPN is connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключён любой VPN"
+          }
+        }
+      }
+    },
+    "Carrying this Mac's traffic now: %@." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сейчас трафик этого Mac идёт через: %@."
+          }
+        }
+      }
+    },
+    "connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "подключён"
+          }
+        }
+      }
+    },
+    "Could not switch to %@ for a VPN condition. FreeSnitch keeps trying." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось переключиться на %@ по условию VPN. FreeSnitch продолжает попытки."
+          }
+        }
+      }
+    },
+    "FreeSnitch has not read the VPN state yet." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "FreeSnitch ещё не прочитал состояние VPN."
+          }
+        }
+      }
+    },
+    "No VPN carries this Mac's traffic right now." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сейчас трафик этого Mac не идёт через VPN."
+          }
+        }
+      }
+    },
+    "No VPN is connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ни один VPN не подключён"
+          }
+        }
+      }
+    },
+    "not connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "не подключён"
+          }
+        }
+      }
+    },
+    "Switch to %@ whenever this is true. A VPN counts as connected while it carries this Mac's default traffic; a split-tunnel VPN never does. While a VPN condition holds, it decides the profile instead of the network." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переключаться на %@, когда это условие выполняется. VPN считается подключённым, пока через него идёт основной трафик этого Mac; VPN с раздельным туннелированием — никогда. Пока условие VPN выполняется, профиль определяет оно, а не сеть."
+          }
+        }
+      }
+    },
+    "The VPN trigger was not saved: %@." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Условие VPN не сохранено: %@."
+          }
+        }
+      }
+    },
+    "When %@ is connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Когда %@ подключён"
+          }
+        }
+      }
+    },
+    "When %@ is not connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Когда %@ не подключён"
+          }
+        }
+      }
+    },
+    "When any VPN is connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Когда подключён любой VPN"
+          }
+        }
+      }
+    },
+    "When no VPN is connected" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Когда ни один VPN не подключён"
+          }
+        }
+      }
+    },
+    "VPN detection" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обнаружение VPN"
+          }
+        }
+      }
+    },
+    "Probe addresses" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверочные адреса"
+          }
+        }
+      }
+    },
+    "Public IP addresses, separated by commas" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Публичные IP-адреса через запятую"
+          }
+        }
+      }
+    },
+    "Use Defaults" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По умолчанию"
+          }
+        }
+      }
+    },
+    "The probe addresses live in the privileged helper, so they can be changed once an up-to-date helper is connected." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверочные адреса хранятся в привилегированном помощнике, поэтому их можно изменить, когда подключён актуальный помощник."
+          }
+        }
+      }
+    },
+    "VPN triggers count a VPN as connected only while every one of these addresses is routed through its tunnel. Nothing is sent to them." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Условия VPN считают VPN подключённым, только пока каждый из этих адресов маршрутизируется через его туннель. На эти адреса ничего не отправляется."
+          }
+        }
+      }
+    },
+    "Use Defaults goes back to %@." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«По умолчанию» вернёт %@."
+          }
+        }
+      }
+    },
+    "Change them only if a VPN you use leaves one of these out of its tunnel. Give public addresses, at least one IPv4." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Меняйте их, только если ваш VPN не пропускает один из этих адресов через туннель. Укажите публичные адреса, хотя бы один IPv4."
+          }
+        }
+      }
+    },
     "Earlier FreeSnitch firewall rules may still be blocking, and your current rules aren't in force. Turn this off to clear them." : {
       "localizations" : {
         "ru" : {
