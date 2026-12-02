@@ -30,6 +30,8 @@ public struct ManagedLocks: Codable, Equatable, Sendable {
     public var profiles: [LockedProfile]
     /// Canonical gateway MACs.
     public var bindingMACs: Set<String>
+    /// The enforcement switch as MDM sets it, or nil when it is the user's.
+    public var enforcement: Bool? = nil
 
     public static let none = ManagedLocks(ruleIDs: [], profiles: [], bindingMACs: [])
 
@@ -51,9 +53,10 @@ public struct ManagedLocks: Codable, Equatable, Sendable {
             profiles.append(LockedProfile(name: name, mode: nil))
         }
         self.init(ruleIDs: ruleIDs, profiles: profiles, bindingMACs: Set(prefs.bindings.map(\.gatewayMAC)))
+        enforcement = prefs.enforcement
     }
 
-    public var isEmpty: Bool { ruleIDs.isEmpty && profiles.isEmpty && bindingMACs.isEmpty }
+    public var isEmpty: Bool { ruleIDs.isEmpty && profiles.isEmpty && bindingMACs.isEmpty && enforcement == nil }
 
     public func profile(named name: String) -> LockedProfile? {
         profiles.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
@@ -119,6 +122,12 @@ public struct ManagedLocks: Codable, Equatable, Sendable {
             return nil
         }
         return "the mode of \(locked.name) is set by MDM"
+    }
+
+    /// Turning enforcement on or off against what MDM sets.
+    public func enforcementRefusal(enabled: Bool) -> String? {
+        guard let enforcement, enforcement != enabled else { return nil }
+        return enforcement ? "enforcement is kept on by MDM" : "enforcement is kept off by MDM"
     }
 
     /// Unbinding a network, or binding it to another profile.

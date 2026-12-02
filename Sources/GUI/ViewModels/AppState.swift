@@ -584,6 +584,12 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// True when MDM sets the enforcement switch (`Enforcement`), so the
+    /// switch is shown read-only; the helper would refuse a change.
+    var enforcementIsManaged: Bool {
+        ProfileClient.shared.snapshot?.managedLocks?.enforcement != nil
+    }
+
     /// True when MDM sets the active profile's mode, so the mode pickers are
     /// shown read-only; the helper would refuse a change.
     var activeProfileModeIsManaged: Bool {

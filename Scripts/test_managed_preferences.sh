@@ -28,6 +28,9 @@ grep -Fq 'locks.modeRefusal(profileName: draft.activeProfileName' "$HELPER" \
 grep -Fq 'locks.restoreManagedRules(from: before, into: &draft.rules)' "$HELPER" \
   || fail "a rule import can change rules MDM set"
 grep -Fq 'profiles.managedLocks = {' "$HELPER" || fail "the profile commands do not know what MDM locked"
+[ "$(grep -c 'managedLocks().enforcementRefusal(enabled:' "$HELPER")" -ge 4 ] \
+  || fail "a client can turn enforcement or pf against MDM's Enforcement"
+grep -A3 'extensionPusher?.push()' "$HELPER" | grep -Fq 'applyManagedEnforcement()' || fail "a managed change does not apply Enforcement"
 pass "the helper gives managed values precedence and refuses changes to them"
 
 cat > "$TMP/main.swift" <<'SWIFT'
@@ -254,6 +257,19 @@ check("the service lets the user set a mode MDM leaves out",
       (try? service.execute(.updateProfile(storedLoose))) != nil && lockStore.profile(named: "Loose")?.mode == .silentDeny)
 check("the service lets the user delete their own profile", (try? service.execute(.deleteProfile(name: "Mine"))) != nil)
 check("the snapshot tells the app what is locked", (try? service.snapshot())?.managedLocks == storedLocks)
+
+// 7. Enforcement: true keeps it on, false keeps it off, absent leaves it to the user.
+check("Enforcement is read", (try? ManagedPreferences.parse(["Enforcement": true]))?.enforcement == true
+      && (try? ManagedPreferences.parse(["Enforcement": false]))?.enforcement == false)
+check("without Enforcement the switch is the user's", (try? ManagedPreferences.parse([:]))?.enforcement == nil
+      && ManagedLocks(empty, ruleIDs: []).enforcementRefusal(enabled: false) == nil
+      && ManagedLocks(empty, ruleIDs: []).enforcementRefusal(enabled: true) == nil)
+check("a non-boolean Enforcement is refused", refused(["Enforcement": "yes"]))
+let keptOn = ManagedLocks(try! ManagedPreferences.parse(["Enforcement": true]), ruleIDs: [])
+check("kept on: turning it off is refused, on is fine",
+      keptOn.enforcementRefusal(enabled: false) != nil && keptOn.enforcementRefusal(enabled: true) == nil && !keptOn.isEmpty)
+let keptOff = ManagedLocks(try! ManagedPreferences.parse(["Enforcement": false]), ruleIDs: [])
+check("kept off: turning it on is refused", keptOff.enforcementRefusal(enabled: true) != nil && keptOff.enforcementRefusal(enabled: false) == nil)
 
 if failures > 0 { print("managed preferences harness: \(failures) FAILURES"); exit(1) }
 print("managed preferences harness: PASS (all checks)")

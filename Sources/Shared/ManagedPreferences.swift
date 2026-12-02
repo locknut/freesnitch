@@ -42,6 +42,9 @@ public struct ManagedPreferences: Equatable, Sendable {
     /// `VPNProbeAddresses`: the addresses whose routes decide whether a VPN
     /// owns the default route. Nil when MDM does not set them.
     public var tunnelProbe: TunnelProbe? = nil
+    /// `Enforcement`: pf and the DNS proxy kept on (true) or off (false).
+    /// Nil when MDM leaves the switch to the user.
+    public var enforcement: Bool? = nil
 
     public static let none = ManagedPreferences(tunnelTriggers: nil, profiles: [], rules: [], bindings: [],
                                                 lockSettings: false, helperDeliversPolicy: false)
@@ -110,6 +113,10 @@ public struct ManagedPreferences: Equatable, Sendable {
             }
         }
         result.helperDeliversPolicy = (dict["HelperDeliversPolicy"] as? Bool) ?? false
+        if let raw = dict["Enforcement"] {
+            guard let value = raw as? Bool else { throw ParseError.invalid(key: "Enforcement", reason: "not a boolean") }
+            result.enforcement = value
+        }
 
         if let raw = dict["VPNProbeAddresses"] {
             guard let list = raw as? [Any] else {

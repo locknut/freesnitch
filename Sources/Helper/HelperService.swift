@@ -512,6 +512,22 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
         profileCoordinator.reapplyTunnelState()
         updateTunnelMonitoring()
         extensionPusher?.push()
+        applyManagedEnforcement()
+    }
+
+    /// Puts enforcement where MDM's `Enforcement` key says, if it says. When
+    /// the key goes away, enforcement stays as it is and is the user's again.
+    private func applyManagedEnforcement() {
+        guard let wanted = managed.enforcement else { return }
+        let pfOn = pf.isLoaded, dnsOn = dns.listenerState.running
+        // Already there: fully on, or fully off.
+        if wanted ? (pfOn && dnsOn) : (!pfOn && !dnsOn) { return }
+        let (ok, message) = enforcement.setEnabled(wanted, steps: enforcementSteps)
+        if ok {
+            PSLog.notice(PSLog.helper, "Managed preferences: enforcement turned \(wanted ? "on" : "off")")
+        } else {
+            PSLog.error(PSLog.helper, "Managed preferences: enforcement could not be turned \(wanted ? "on" : "off"): \(message ?? "unknown error")")
+        }
     }
 
     /// What MDM set and the user cannot change. The managed rules are the
@@ -1312,6 +1328,11 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
     func setEnforcementEnabled(_ enabled: Bool, reply: @escaping (Bool, String?) -> Void) {
         let requestedState = enabled ? "on" : "off"
         PSLog.error(PSLog.helper, "AUDIT: enforcement \(requestedState) requested")
+        if let refusal = managedLocks().enforcementRefusal(enabled: enabled) {
+            PSLog.notice(PSLog.helper, "enforcement \(requestedState) refused: \(refusal)")
+            reply(false, ProfileValidationError.managedByOrganization(refusal).localizedDescription)
+            return
+        }
         let (ok, message) = enforcement.setEnabled(enabled, steps: enforcementSteps)
         reply(ok, message)
     }
@@ -1467,6 +1488,10 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
 
     func installPF(reply: @escaping (Bool, String?) -> Void) {
         PSLog.error(PSLog.helper, "AUDIT: pf install requested")
+        if let refusal = managedLocks().enforcementRefusal(enabled: true) {
+            reply(false, ProfileValidationError.managedByOrganization(refusal).localizedDescription)
+            return
+        }
         let (ok, message) = enforcement.serialized { () -> (Bool, String?) in
             do {
                 try pf.install(rules: dns.rules)
@@ -1482,6 +1507,10 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
 
     func uninstallPF(reply: @escaping (Bool, String?) -> Void) {
         PSLog.error(PSLog.helper, "AUDIT: pf uninstall requested")
+        if let refusal = managedLocks().enforcementRefusal(enabled: false) {
+            reply(false, ProfileValidationError.managedByOrganization(refusal).localizedDescription)
+            return
+        }
         let (ok, message) = enforcement.serialized { () -> (Bool, String?) in
             do {
                 try pf.uninstall()
@@ -1497,6 +1526,10 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
 
     func flushAll(reply: @escaping (Bool, String?) -> Void) {
         PSLog.error(PSLog.helper, "AUDIT: firewall flush requested")
+        if let refusal = managedLocks().enforcementRefusal(enabled: false) {
+            reply(false, ProfileValidationError.managedByOrganization(refusal).localizedDescription)
+            return
+        }
         let (ok, message) = enforcement.serialized { () -> (Bool, String?) in
             do {
                 try pf.uninstall()

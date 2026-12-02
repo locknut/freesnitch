@@ -327,8 +327,8 @@ struct RulesManagerView: View {
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .disabled(state.enforcementChangePending || !state.helperConnected)
-            .help(EnforcementControl.help)
+            .disabled(state.enforcementChangePending || !state.helperConnected || state.enforcementIsManaged)
+            .help(state.enforcementIsManaged ? String(localized: "Managed by your organization.") : EnforcementControl.help)
             enforcementCaption
         }
         .padding(.vertical, 2)

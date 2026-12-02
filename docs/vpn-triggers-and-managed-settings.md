@@ -58,6 +58,7 @@ The helper reads `/Library/Managed Preferences/io.isaaclins.freesnitch.plist`, w
 | `VPNTriggers` | array of `{Profile, When, Service?}` | `When` is `connected` or `disconnected`; leave out `Service` for any VPN |
 | `LockSettings` | bool | A profile chosen by a managed trigger cannot be overridden by hand |
 | `HelperDeliversPolicy` | bool | The helper delivers policy to the extension even without triggers |
+| `Enforcement` | bool | `true` keeps enforcement (the pf anchor and the DNS proxy) on, `false` keeps it off; the switch is then read-only. Leave it out to let the user decide. It does not affect the network extension's per-app rules, which apply either way |
 | `VPNProbeAddresses` | array of strings | The probe addresses VPN triggers use, IPv4 and IPv6 mixed; at least one public IPv4. Replaces the standard and the user's addresses |
 
 **Precedence and locking.**
@@ -68,7 +69,7 @@ The helper reads `/Library/Managed Preferences/io.isaaclins.freesnitch.plist`, w
   - **Managed rules** can't be edited, disabled, moved to another profile or removed. A rule import leaves them as they are.
   - **Managed profiles** can't be renamed or deleted. This covers any profile that `Profiles`, a managed rule, trigger or binding names, since deleting it would take those with it. The mode is locked only where `Profiles` sets `Mode`. The symbol and blocklist choices stay the user's.
   - **Managed network bindings** can't be removed or pointed at another profile. Other networks stay the user's.
-  - **Managed VPN triggers** and **probe addresses** are read-only.
+  - **Managed VPN triggers**, **probe addresses** and the **enforcement switch** are read-only. With `Enforcement` set, the helper puts enforcement in that state when the profile arrives and when it starts, before any user logs in. When the key is removed, enforcement stays as it is and the switch is the user's again.
 - **Removing the profile releases everything.** Managed rules are removed; profiles MDM created stay, as ordinary profiles the user can edit.
 - **All or nothing.** The file is read all or nothing. One invalid entry refuses the whole file, and the settings applied before stay in force.
 
