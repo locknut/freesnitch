@@ -63,7 +63,13 @@ The helper reads `/Library/Managed Preferences/io.isaaclins.freesnitch.plist`, w
 **Precedence and locking.**
 
 - **Managed values come first.** Managed rules, triggers and profiles take precedence over the user's own.
-- **Managed values can't be edited in the app.** The app shows them as managed and refuses to change or delete them.
+- **Every key is optional.** A profile can set any one key, or any mix. What it leaves out stays the user's to set, in the app and the CLI. Within a key, only what is listed is locked: a `Profiles` entry without `Mode` creates the profile in Alert mode and leaves its mode to the user.
+- **What MDM sets can't be changed on the Mac.** The helper refuses the change and the app shows the setting as managed, greyed out:
+  - **Managed rules** can't be edited, disabled, moved to another profile or removed. A rule import leaves them as they are.
+  - **Managed profiles** can't be renamed or deleted. This covers any profile that `Profiles`, a managed rule, trigger or binding names, since deleting it would take those with it. The mode is locked only where `Profiles` sets `Mode`. The symbol and blocklist choices stay the user's.
+  - **Managed network bindings** can't be removed or pointed at another profile. Other networks stay the user's.
+  - **Managed VPN triggers** and **probe addresses** are read-only.
+- **Removing the profile releases everything.** Managed rules are removed; profiles MDM created stay, as ordinary profiles the user can edit.
 - **All or nothing.** The file is read all or nothing. One invalid entry refuses the whole file, and the settings applied before stay in force.
 
 **Rule entry keys.** These are shared with the fail-closed recovery list:

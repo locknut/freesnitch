@@ -21,6 +21,13 @@ grep -Fq 'if let managed = self?.managed.tunnelTriggers { return managed }' "$HE
   || fail "managed VPN triggers no longer take precedence over the stored ones"
 start_body="$(awk '/^    func start\(\) \{/{f=1} f{print} f&&/^    }$/{exit}' "$HELPER")"
 grep -Fq 'managedWatcher.start()' <<<"$start_body" || fail "the helper never starts watching managed preferences"
+grep -Fq 'locks.ruleChangeRefusal(before: before, after: draft.rules)' "$HELPER" \
+  || fail "the helper lets a client edit or disable a rule MDM set"
+grep -Fq 'locks.modeRefusal(profileName: draft.activeProfileName' "$HELPER" \
+  || fail "the helper lets a client change a mode MDM set"
+grep -Fq 'locks.restoreManagedRules(from: before, into: &draft.rules)' "$HELPER" \
+  || fail "a rule import can change rules MDM set"
+grep -Fq 'profiles.managedLocks = {' "$HELPER" || fail "the profile commands do not know what MDM locked"
 pass "the helper gives managed values precedence and refuses changes to them"
 
 cat > "$TMP/main.swift" <<'SWIFT'
@@ -172,6 +179,81 @@ check("a corrected file is reported", seen.count == 3 && seen.last?.lockSettings
 try FileManager.default.removeItem(atPath: watchedPath)
 watcher.checkNow()
 check("a removed profile (file gone) reports unmanaged", seen.count == 4 && seen.last == ManagedPreferences.none)
+
+// 6. Locks: only what MDM sets is locked; anything it leaves out stays editable.
+let empty = try! ManagedPreferences.parse([:])
+check("an empty profile parses and sets nothing",
+      empty == ManagedPreferences.none && ManagedLocks(empty, ruleIDs: []).isEmpty)
+check("each key may be given on its own",
+      (try? ManagedPreferences.parse(["LockSettings": true])) != nil
+        && (try? ManagedPreferences.parse(["VPNProbeAddresses": ["1.1.1.1"]]))?.tunnelProbe != nil
+        && (try? ManagedPreferences.parse(["Profiles": [["Name": "OnlyName"]]]))?.profiles.first?.mode == nil
+        && (try? ManagedPreferences.parse(["Rules": [["Host": "only.example"]]]))?.rules.count == 1)
+let partial = try! ManagedPreferences.parse([
+    "Profiles": [["Name": "Work", "Mode": "silentAllow"], ["Name": "Loose"]],
+    "Rules": [["Host": "pinned.example", "Profile": "Named"]],
+    "NetworkBindings": [["GatewayMAC": "AA:BB:CC:DD:EE:02", "Profile": "Work"]],
+])
+let locks = ManagedLocks(partial, ruleIDs: Set(partial.rules.map(\.id)))
+let work = Profile(name: "Work", mode: .silentAllow)
+var renamed = work; renamed.name = "Elsewhere"
+var stricter = work; stricter.mode = .silentDeny
+var reiconed = work; reiconed.icon = "star"
+check("a managed profile cannot be renamed", locks.profileUpdateRefusal(current: work, updated: renamed) != nil)
+check("a mode MDM sets cannot be changed", locks.profileUpdateRefusal(current: work, updated: stricter) != nil
+      && locks.modeRefusal(profileName: "work", mode: .silentDeny) != nil)
+check("setting the same mode is fine", locks.modeRefusal(profileName: "Work", mode: .silentAllow) == nil)
+check("what MDM does not set (the symbol) stays editable", locks.profileUpdateRefusal(current: work, updated: reiconed) == nil)
+let loose = Profile(name: "Loose", mode: .alert)
+var looseDeny = loose; looseDeny.mode = .silentDeny
+check("a managed profile without Mode keeps its mode editable",
+      locks.profileUpdateRefusal(current: loose, updated: looseDeny) == nil && locks.modeRefusal(profileName: "Loose", mode: .silentDeny) == nil)
+check("a managed profile cannot be deleted", locks.profileDeletionRefusal(name: "loose") != nil)
+check("a profile a managed rule names cannot be deleted either", locks.profileDeletionRefusal(name: "Named") != nil)
+check("the user's own profiles are untouched",
+      locks.profileDeletionRefusal(name: "Mine") == nil && locks.modeRefusal(profileName: "Mine", mode: .silentDeny) == nil)
+check("a managed binding cannot be removed", locks.bindingRefusal(gatewayMAC: "aa-bb-cc-dd-ee-02") != nil)
+check("other bindings stay the user's", locks.bindingRefusal(gatewayMAC: "aa:bb:cc:dd:ee:03") == nil)
+
+let pinned = partial.rules[0]
+let mine = Rule(remoteHost: "mine.example", action: .allow, scope: .domain)
+func changed(_ edit: (inout Rule) -> Void) -> [Rule] { var r = pinned; edit(&r); return [r, mine] }
+check("a managed rule cannot be disabled", locks.ruleChangeRefusal(before: [pinned, mine], after: changed { $0.enabled = false }) != nil)
+check("a managed rule cannot be edited", locks.ruleChangeRefusal(before: [pinned, mine], after: changed { $0.action = .deny }) != nil)
+check("a managed rule cannot be moved to another profile", locks.ruleChangeRefusal(before: [pinned, mine], after: changed { $0.profile = "Work" }) != nil)
+check("a managed rule cannot be removed", locks.ruleChangeRefusal(before: [pinned, mine], after: [mine]) != nil)
+check("usage counters are not an edit",
+      locks.ruleChangeRefusal(before: [pinned, mine], after: changed { $0.hitCount = 9; $0.lastUsedAt = Date() }) == nil)
+var mineOff = mine; mineOff.enabled = false
+check("the user's own rules stay editable", locks.ruleChangeRefusal(before: [pinned, mine], after: [pinned, mineOff]) == nil
+      && locks.ruleChangeRefusal(before: [pinned, mine], after: [pinned]) == nil)
+var imported = [mine]
+check("an import puts a managed rule back as it was",
+      locks.restoreManagedRules(from: [pinned, mine], into: &imported) == 1 && imported.contains(pinned))
+
+// The profile commands, through the shipping service.
+let lockStore = try RuleStore(path: dir + "/locks.sqlite")
+_ = try ManagedPolicySync.apply(partial, to: lockStore)
+_ = try lockStore.createProfile(name: "Named", mode: .alert)
+_ = try ManagedPolicySync.apply(partial, to: lockStore)
+_ = try lockStore.createProfile(name: "Mine", mode: .alert)
+let service = ProfileCommandService(store: lockStore,
+                                    coordinator: ProfileCoordinator(store: lockStore, watcher: GatewayMACWatcher(provider: NoGateway())))
+let storedLocks = ManagedLocks(partial, ruleIDs: ManagedPolicySync.managedRuleIDs(in: lockStore))
+service.managedLocks = { storedLocks }
+func refusedCommand(_ command: ProfileCommand) -> Bool {
+    do { try service.execute(command); return false } catch { return "\(error)".contains("managedByOrganization") }
+}
+let storedWork = lockStore.profile(named: "Work")!
+var storedWorkDeny = storedWork; storedWorkDeny.mode = .silentDeny
+var storedLoose = lockStore.profile(named: "Loose")!; storedLoose.mode = .silentDeny
+check("the service refuses a locked mode", refusedCommand(.updateProfile(storedWorkDeny)))
+check("the service refuses deleting a managed profile", refusedCommand(.deleteProfile(name: "Work")))
+check("the service refuses removing a managed binding", refusedCommand(.unbindNetwork(gatewayMAC: "aa:bb:cc:dd:ee:02")))
+check("the service lets the user set a mode MDM leaves out",
+      (try? service.execute(.updateProfile(storedLoose))) != nil && lockStore.profile(named: "Loose")?.mode == .silentDeny)
+check("the service lets the user delete their own profile", (try? service.execute(.deleteProfile(name: "Mine"))) != nil)
+check("the snapshot tells the app what is locked", (try? service.snapshot())?.managedLocks == storedLocks)
 
 if failures > 0 { print("managed preferences harness: \(failures) FAILURES"); exit(1) }
 print("managed preferences harness: PASS (all checks)")

@@ -214,6 +214,10 @@ struct SettingsView: View {
                             Label(mode.title, systemImage: mode.symbol).tag(mode)
                         }
                     }
+                    .disabled(state.activeProfileModeIsManaged)
+                    if state.activeProfileModeIsManaged {
+                        Text("Managed by your organization.").font(.caption).foregroundColor(.secondary)
+                    }
                     if let scope = state.modeOwnerDescription {
                         Text(scope).font(.caption).foregroundColor(.secondary)
                     }

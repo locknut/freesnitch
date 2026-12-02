@@ -160,7 +160,7 @@ struct ProfilesSettingsView: View {
                                 renameText = profile.name
                                 renamingProfile = profile
                             }
-                            .disabled(!profileClient.isAvailable)
+                            .disabled(!profileClient.isAvailable || isManaged(name))
                         }
                         Menu("Symbol") {
                             ForEach(ProfileIcons.all, id: \.self) { symbol in
@@ -179,7 +179,7 @@ struct ProfilesSettingsView: View {
                             Button("Delete Profile\u{2026}", role: .destructive) {
                                 pendingProfileDeletion = name
                             }
-                            .disabled(!profileClient.isAvailable)
+                            .disabled(!profileClient.isAvailable || isManaged(name))
                         }
                     }
                 }
@@ -212,10 +212,13 @@ struct ProfilesSettingsView: View {
             .buttonStyle(.borderless)
             .disabled(!profileClient.isAvailable
                       || selectedProfileName == nil
-                      || selectedProfileName == Profile.defaultName)
+                      || selectedProfileName == Profile.defaultName
+                      || selectedProfileName.map(isManaged) == true)
             .help(selectedProfileName == Profile.defaultName
                   ? "The default profile cannot be deleted."
-                  : "Delete the selected profile")
+                  : selectedProfileName.map(isManaged) == true
+                      ? "Managed by your organization."
+                      : "Delete the selected profile")
             Spacer()
             Button("Refresh") { profileClient.refresh() }
                 .buttonStyle(.borderless)
@@ -294,7 +297,10 @@ struct ProfilesSettingsView: View {
                 }
             }
             .frame(maxWidth: 280)
-            .disabled(!profileClient.isAvailable)
+            .disabled(!profileClient.isAvailable || managedLocks.profile(named: profile.name)?.mode != nil)
+            if isManaged(profile.name) {
+                Text("Managed by your organization.").font(.caption).foregroundStyle(.secondary)
+            }
             Spacer(minLength: 8)
         }
         .padding(.horizontal, 12)
@@ -439,7 +445,8 @@ struct ProfilesSettingsView: View {
                         Spacer(minLength: 6)
                         Button("Remove") { profileClient.unbindNetwork(gatewayMAC: binding.gatewayMAC) }
                             .controlSize(.small)
-                            .disabled(!profileClient.isAvailable)
+                            .disabled(!profileClient.isAvailable
+                                      || managedLocks.bindingRefusal(gatewayMAC: binding.gatewayMAC) != nil)
                             .help("Stop selecting this profile on that network.")
                     }
                 }
@@ -558,6 +565,10 @@ struct ProfilesSettingsView: View {
     }
 
     private var tunnelTriggersManaged: Bool { profileClient.snapshot?.tunnelTriggersManaged == true }
+    /// What MDM set: those profiles cannot be renamed or deleted, and their
+    /// mode is fixed only where MDM sets one.
+    private var managedLocks: ManagedLocks { profileClient.snapshot?.managedLocks ?? .none }
+    private func isManaged(_ name: String) -> Bool { managedLocks.profile(named: name) != nil }
 
     private var tunnelStateLabel: String {
         guard let connected = profileClient.snapshot?.tunnelConnected else {

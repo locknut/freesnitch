@@ -63,6 +63,9 @@ public struct ProfileSnapshot: Codable, Sendable {
     /// The VPN probe addresses in force and where they came from. Nil from a
     /// helper that predates them.
     public var tunnelProbes: TunnelProbeStatus?
+    /// What MDM set and the user cannot change. Nil from a helper that
+    /// predates it, which locked only managed rule removal.
+    public var managedLocks: ManagedLocks?
 
     public init(profiles: [Profile],
                 activeProfile: String,
@@ -191,6 +194,9 @@ public final class ProfileCommandService: @unchecked Sendable {
     /// Stores the user's VPN probe addresses (nil: the standard ones) and
     /// puts the result in force. Throws when MDM sets them or they are invalid.
     public var setTunnelProbes: (([String]?) throws -> Void)?
+    /// What MDM set and the user cannot change; reported in every snapshot
+    /// and enforced on the profile and network commands here.
+    public var managedLocks: (() -> ManagedLocks)?
 
     public init(store: RuleStore, coordinator: ProfileCoordinator) {
         self.store = store
@@ -215,6 +221,8 @@ public final class ProfileCommandService: @unchecked Sendable {
         }
     }
 
+    private var locks: ManagedLocks { managedLocks?() ?? .none }
+
     @discardableResult
     public func execute(_ command: ProfileCommand) throws -> ProfileSnapshot {
         switch command {
@@ -225,9 +233,16 @@ public final class ProfileCommandService: @unchecked Sendable {
             // layering is computed, not copied. Nothing is duplicated here.
             _ = try store.createProfile(name: name, mode: mode, icon: icon)
         case .updateProfile(let profile):
+            if let current = store.allProfiles().first(where: { $0.id == profile.id }),
+               let refusal = locks.profileUpdateRefusal(current: current, updated: profile) {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             _ = try store.updateProfile(profile)
             notePolicyChange()
         case .deleteProfile(let name):
+            if let refusal = locks.profileDeletionRefusal(name: name) {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             _ = try store.deleteProfile(name: name)
             notePolicyChange()
         case .setActiveProfile(let name):
@@ -263,8 +278,15 @@ public final class ProfileCommandService: @unchecked Sendable {
         case .refreshBlocklists:
             onBlocklistsChanged?()
         case .bindCurrentNetwork(let profileName):
+            if let mac = coordinator.currentGatewayMAC, let refusal = locks.bindingRefusal(gatewayMAC: mac),
+               store.networkBinding(forGatewayMAC: mac)?.profileName != profileName {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             _ = try coordinator.bindCurrentNetwork(toProfile: profileName)
         case .unbindNetwork(let gatewayMAC):
+            if let refusal = locks.bindingRefusal(gatewayMAC: gatewayMAC) {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             try coordinator.unbindNetwork(gatewayMAC: gatewayMAC)
         case .setTunnelTrigger(let trigger):
             try coordinator.setTunnelTrigger(trigger)
@@ -300,7 +322,7 @@ public final class ProfileCommandService: @unchecked Sendable {
             tunnelConnected: coordinator.currentTunnelConnected.map { $0.sorted() },
             pendingTunnelProfile: coordinator.pendingTunnelSwitch?.profile,
             tunnelTriggersManaged: tunnelTriggersManaged?() ?? false
-        ).withTunnelProbes(tunnelProbeStatus?())
+        ).withTunnelProbes(tunnelProbeStatus?()).withManagedLocks(managedLocks?())
     }
 
     private func notePolicyChange() {
@@ -324,6 +346,12 @@ public enum TunnelProbeCommandError: Error, Equatable, LocalizedError {
 }
 
 extension ProfileSnapshot {
+    func withManagedLocks(_ locks: ManagedLocks?) -> ProfileSnapshot {
+        var copy = self
+        copy.managedLocks = locks
+        return copy
+    }
+
     func withTunnelProbes(_ status: TunnelProbeStatus?) -> ProfileSnapshot {
         var copy = self
         copy.tunnelProbes = status

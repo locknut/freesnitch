@@ -457,6 +457,7 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             return "the profile follows a VPN trigger set by MDM"
         }
         profiles.tunnelTriggersManaged = { [weak self] in self?.managed.tunnelTriggers != nil }
+        profiles.managedLocks = { [weak self] in self?.managedLocks() ?? .none }
         profiles.tunnelProbeStatus = { [weak self] in
             self?.resolvedTunnelProbe().status ?? TunnelProbeStatus(addresses: TunnelProbe.standard.addresses, source: .standard)
         }
@@ -511,6 +512,12 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
         profileCoordinator.reapplyTunnelState()
         updateTunnelMonitoring()
         extensionPusher?.push()
+    }
+
+    /// What MDM set and the user cannot change. The managed rules are the
+    /// ones ManagedPolicySync recorded as stored.
+    private func managedLocks() -> ManagedLocks {
+        ManagedLocks(managed, ruleIDs: ManagedPolicySync.managedRuleIDs(in: store))
     }
 
     /// The VPN probe addresses in force: MDM's, else the user's, else the
@@ -995,8 +1002,21 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
     /// state made pf and the DNS proxy enforce every profile's rules
     /// (issue #184).
     private func mutatePolicy(_ change: (inout RuleStore.PolicyDraft) throws -> Void) throws -> SharedRuleBridge.Snapshot {
-        try policyQueue.sync {
-            let state = try store.mutateActivePolicy(change)
+        // Read before the store's transaction opens: reading the store from
+        // inside it would wait on itself.
+        let locks = managedLocks()
+        return try policyQueue.sync {
+            // Nothing a client sends may alter what MDM set: a managed rule,
+            // or the mode of a profile whose mode MDM sets. MDM's own changes
+            // go through ManagedPolicySync, not through here.
+            let state = try store.mutateActivePolicy { draft in
+                let before = draft.rules
+                try change(&draft)
+                if let refusal = locks.ruleChangeRefusal(before: before, after: draft.rules)
+                    ?? draft.activeProfileMode.flatMap({ locks.modeRefusal(profileName: draft.activeProfileName, mode: $0) }) {
+                    throw ProfileValidationError.managedByOrganization(refusal)
+                }
+            }
             teamlessBundleIds = nil
             fruitlessSightings.removeAll()
             adoptLocked(state)
@@ -1169,10 +1189,19 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             // the transaction, and every rule it deletes is logged by ID.
             var plan: RuleImportPlan?
             do {
+                let locks = managedLocks()
+                var kept = 0
                 _ = try mutatePolicy { draft in
+                    let before = draft.rules
                     plan = try RuleImportPlan.apply(imported: rules,
                                                     confirmedIDs: Set(expectedRemovedIDs),
                                                     to: &draft)
+                    // An import never changes what MDM set; those rules stay
+                    // as they are, and the rest of the file is imported.
+                    kept = locks.restoreManagedRules(from: before, into: &draft.rules)
+                }
+                if kept > 0 {
+                    PSLog.notice(PSLog.helper, "rule import left \(kept) rule(s) set by MDM unchanged")
                 }
             } catch let conflict as RuleImportConflict {
                 PSLog.error(PSLog.helper, "rule import refused: \(conflict.localizedDescription)")

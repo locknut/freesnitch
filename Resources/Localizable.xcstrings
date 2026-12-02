@@ -7224,6 +7224,26 @@
         }
       }
     },
+    "Managed by your organization" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Управляется вашей организацией"
+          }
+        }
+      }
+    },
+    "Managed by your organization. It cannot be edited, disabled or removed here." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Управляется вашей организацией. Здесь его нельзя изменить, отключить или удалить."
+          }
+        }
+      }
+    },
     "Managed by your organization." : {
       "localizations" : {
         "ru" : {

@@ -584,6 +584,13 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// True when MDM sets the active profile's mode, so the mode pickers are
+    /// shown read-only; the helper would refuse a change.
+    var activeProfileModeIsManaged: Bool {
+        guard let profile = ProfileClient.shared.activeProfile else { return false }
+        return ProfileClient.shared.snapshot?.managedLocks?.profile(named: profile.name)?.mode != nil
+    }
+
     /// Which profile a mode change lands in, said out loud, because the same
     /// picker in two windows edits whichever profile is active.
     var modeOwnerDescription: String? {
