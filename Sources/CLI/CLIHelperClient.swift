@@ -283,6 +283,40 @@ final class CLIHelperClient: NSObject {
         }
     }
 
+    /// Sends one profile command to the helper and returns its snapshot.
+    func profileCommand(_ command: ProfileCommand) async throws -> ProfileSnapshot {
+        let request: Data
+        do { request = try ProfileTransportBoundary.encodeRequest(command) } catch {
+            throw CLIError(.internalFailure,
+                           message: "The request could not be encoded: \(error.localizedDescription).",
+                           remediation: "Report this with the exact command you ran.")
+        }
+        let response: HelperPayloadReply = try await perform(timeout: timeout) { proxy, reply in
+            guard proxy.handleProfileCommand != nil else {
+                reply(HelperPayloadReply(supported: false, data: Data(), message: nil))
+                return
+            }
+            proxy.handleProfileCommand?(request: request, reply: { data, message in
+                reply(HelperPayloadReply(supported: true, data: data, message: message))
+            })
+        }
+        guard response.supported else {
+            throw CLIError(.helperVersionMismatch,
+                           message: "The running helper does not support profile commands.",
+                           remediation: "Run `\(AppConstants.helperKickstartCommand)` so the helper from the installed app runs.")
+        }
+        if let message = response.message, !message.isEmpty {
+            throw CLIError(.operationFailed,
+                           message: "The helper refused the change: \(message).",
+                           remediation: "Run `freesnitch settings vpn-probes` to see the addresses in force.")
+        }
+        do { return try ProfileTransportBoundary.decodeResponse(response.data) } catch {
+            throw CLIError(.operationFailed,
+                           message: "The helper returned an invalid profile snapshot: \(error.localizedDescription).",
+                           remediation: "Run `freesnitch doctor` and check that the app and helper versions match.")
+        }
+    }
+
     /// The connection alerts the running app has registered with the helper.
     ///
     /// The CLI is not, and must not become, a notification client: it asks the
