@@ -1115,6 +1115,8 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             broadcast { client in
                 client.notifyLog(level: "info", message: AppConstants.profilePolicyChangedLogMessage)
             }
+        } catch let refusal as ProfileValidationError {
+            reply(false, refusal.localizedDescription)
         } catch {
             reply(false, "could not persist mode: \(error)")
         }
