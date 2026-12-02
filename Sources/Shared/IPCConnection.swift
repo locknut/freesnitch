@@ -18,6 +18,23 @@ import Foundation
     func updateSnapshot(snapshotJSON: Data, completionHandler: @escaping (Data) -> Void)
 }
 
+/// Extension side: one running filter provider instance (see
+/// `IPCConnection.addPolicyReceiver`).
+public protocol PolicyReceiver: AnyObject {
+    /// A peer handed over a rule set. Returns this instance's resulting status.
+    func deliverSnapshot(_ data: Data, from source: IPCConnection.SnapshotSource) -> SharedRuleBridge.SnapshotStatus
+    /// A peer asked which policy is in force (`register`). The helper does
+    /// this between changes instead of resending its policy.
+    func receiveCheckIn(from source: IPCConnection.SnapshotSource)
+    /// This instance's current status, for registration.
+    func currentSnapshotStatus() -> SharedRuleBridge.SnapshotStatus
+}
+
+private final class WeakPolicyReceiver {
+    weak var receiver: PolicyReceiver?
+    init(_ receiver: PolicyReceiver) { self.receiver = receiver }
+}
+
 /// App <-> Network System Extension XPC, modelled on Apple's "SimpleFirewall"
 /// sample. The extension vends an `NSXPCListener` on a mach service whose name
 /// is prefixed by the team identifier / app group; the app connects to it. The
@@ -26,7 +43,9 @@ import Foundation
 public final class IPCConnection: NSObject, @unchecked Sendable {
     public static let shared = IPCConnection()
 
+    /// Guarded by `listenerQueue`.
     private var listener: NSXPCListener?
+    private let listenerQueue = DispatchQueue(label: "io.isaaclins.freesnitch.ipc-listener")
     private var currentConnection: NSXPCConnection?
     private let connectionLock = NSLock()
     private weak var delegate: AppCommunication?
@@ -38,11 +57,17 @@ public final class IPCConnection: NSObject, @unchecked Sendable {
         case helper
     }
 
-    /// Extension side: invoked when the app pushes a rule set. It returns the
-    /// provider's resulting status synchronously so the app can publish it.
-    public var onSnapshot: ((Data, SnapshotSource) -> SharedRuleBridge.SnapshotStatus)?
-    /// Extension side: supplies the current status during registration.
-    public var snapshotStatus: (() -> SharedRuleBridge.SnapshotStatus)?
+    /// Extension side: every running filter provider. macOS starts one
+    /// provider instance per enabled filter configuration, all in this one
+    /// process (for example the app's own configuration and an MDM-owned
+    /// one), and a flow must pass every one of them. Each instance therefore
+    /// receives every policy delivery and check-in. A single callback, set by
+    /// whichever instance started last, left an earlier instance without
+    /// policy, so its MaximumPolicyAge expired into fail-closed while the
+    /// helper kept delivering.
+    private var receivers: [ObjectIdentifier: WeakPolicyReceiver] = [:]
+    private let receiverLock = NSLock()
+
     /// App side: the connection made by `register` was interrupted or
     /// invalidated, so the extension can no longer reach the app and rules no
     /// longer reach the extension until the app registers again (#212). Not
@@ -68,12 +93,51 @@ public final class IPCConnection: NSObject, @unchecked Sendable {
     // MARK: - Extension side
 
     /// Called from the provider's `startFilter`. Vends the mach service the app
-    /// connects to.
+    /// and the helper connect to, once per process: a second provider instance
+    /// (a second filter configuration) shares it.
     public func startListener() {
-        let newListener = NSXPCListener(machServiceName: AppConstants.ipcMachServiceName)
-        newListener.delegate = self
-        newListener.resume()
-        listener = newListener
+        listenerQueue.sync {
+            guard listener == nil else { return }
+            let newListener = NSXPCListener(machServiceName: AppConstants.ipcMachServiceName)
+            newListener.delegate = self
+            newListener.resume()
+            listener = newListener
+        }
+    }
+
+    /// Called from the provider's `startFilter`, before it can be reached.
+    public func addPolicyReceiver(_ receiver: PolicyReceiver) {
+        receiverLock.lock()
+        receivers[ObjectIdentifier(receiver)] = WeakPolicyReceiver(receiver)
+        receiverLock.unlock()
+    }
+
+    /// Called from the provider's `stopFilter`.
+    public func removePolicyReceiver(_ receiver: PolicyReceiver) {
+        receiverLock.lock()
+        receivers[ObjectIdentifier(receiver)] = nil
+        receiverLock.unlock()
+    }
+
+    private func liveReceivers() -> [PolicyReceiver] {
+        receiverLock.lock()
+        defer { receiverLock.unlock() }
+        receivers = receivers.filter { $0.value.receiver != nil }
+        return receivers.values.compactMap(\.receiver)
+    }
+
+    fileprivate func checkIn(from source: SnapshotSource) {
+        for receiver in liveReceivers() { receiver.receiveCheckIn(from: source) }
+    }
+
+    /// The one status a sender sees for all provider instances: the first
+    /// one not ready, otherwise the oldest policy held. A sender that resends
+    /// whenever the reply differs from its own policy then also reaches an
+    /// instance that started after its last delivery. Nil when no instance
+    /// is running.
+    public static func combinedStatus(_ statuses: [SharedRuleBridge.SnapshotStatus]) -> SharedRuleBridge.SnapshotStatus? {
+        if let notReady = statuses.first(where: { $0.state != .ready }) { return notReady }
+        return statuses.min { ($0.epoch ?? 0, $0.generation ?? 0) < ($1.epoch ?? 0, $1.generation ?? 0) }
     }
 
     /// Called from the provider to ask the app about a flow. Returns false if no
@@ -280,7 +344,7 @@ extension IPCConnection: NSXPCListenerDelegate {
 
 extension IPCConnection: ProviderCommunication {
     public func register(_ completionHandler: @escaping (Bool, Data) -> Void) {
-        let status = snapshotStatus?()
+        let status = Self.combinedStatus(liveReceivers().map { $0.currentSnapshotStatus() })
             ?? .unavailable(String(localized: "Network extension has not received a rule snapshot from the GUI."))
         completionHandler(true, Self.encodeStatus(status))
     }
@@ -294,7 +358,7 @@ extension IPCConnection: ProviderCommunication {
 
     fileprivate func updateSnapshot(snapshotJSON: Data, source: SnapshotSource,
                                     completionHandler: @escaping (Data) -> Void) {
-        let status = onSnapshot?(snapshotJSON, source)
+        let status = Self.combinedStatus(liveReceivers().map { $0.deliverSnapshot(snapshotJSON, from: source) })
             ?? .unavailable(String(localized: "Network extension is not ready to receive rule snapshots."))
         completionHandler(Self.encodeStatus(status))
     }
@@ -314,6 +378,7 @@ private final class ProviderEndpoint: NSObject, ProviderCommunication {
 
     func register(_ completionHandler: @escaping (Bool, Data) -> Void) {
         guard let owner else { completionHandler(false, Data()); return }
+        owner.checkIn(from: source)
         owner.register(completionHandler)
     }
 
