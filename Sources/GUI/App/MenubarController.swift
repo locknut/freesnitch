@@ -112,6 +112,10 @@ final class MenubarController {
         modeMenu.addItem(makeItem(String(localized: "Alert", comment: "Menu item: switches to Alert mode"), #selector(modeAlert), keyEq: "", state: state.mode == .alert ? .on : .off))
         modeMenu.addItem(makeItem(String(localized: "Silent Allow"), #selector(modeAllow), keyEq: "", state: state.mode == .silentAllow ? .on : .off))
         modeMenu.addItem(makeItem(String(localized: "Silent Deny"), #selector(modeDeny), keyEq: "", state: state.mode == .silentDeny ? .on : .off))
+        // MDM sets the active profile's mode: the choices are shown, greyed.
+        if state.activeProfileModeIsManaged {
+            modeMenu.items.forEach { $0.action = nil }
+        }
         let modeItem = NSMenuItem(title: String(localized: "Mode"), action: nil, keyEquivalent: "")
         modeItem.submenu = modeMenu
         menu.addItem(modeItem)

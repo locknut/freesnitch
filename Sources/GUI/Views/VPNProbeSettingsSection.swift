@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Settings > General > VPN detection: the addresses whose routes decide
 /// whether a VPN owns the default route, which is what VPN triggers act on.
-/// They live in the helper.
+/// They live in the helper; MDM can set them (`VPNProbeAddresses`), and then
+/// they are shown read-only.
 struct VPNProbeSettingsSection: View {
     @ObservedObject var profileClient: ProfileClient
     @State private var text = ""
@@ -10,7 +11,8 @@ struct VPNProbeSettingsSection: View {
     @State private var error: String?
 
     private var status: TunnelProbeStatus? { profileClient.snapshot?.tunnelProbes }
-    private var canEdit: Bool { profileClient.isAvailable && status != nil }
+    private var managed: Bool { status?.source == .managed }
+    private var canEdit: Bool { profileClient.isAvailable && status != nil && !managed }
     private var entered: [String] { TunnelProbe.split(text) }
 
     var body: some View {
@@ -48,6 +50,8 @@ struct VPNProbeSettingsSection: View {
         }
         let rule = String(localized: "VPN triggers count a VPN as connected only while every one of these addresses is routed through its tunnel. Nothing is sent to them.")
         switch status.source {
+        case .managed:
+            return rule + " " + String(localized: "Managed by your organization.")
         case .custom:
             return rule + " " + String(localized: "Use Defaults goes back to \(status.defaults.joined(separator: ", ")).")
         case .standard:

@@ -3,6 +3,8 @@ import Foundation
 public enum TunnelProbeSource: String, Codable, Sendable {
     case standard
     case custom
+    /// Set by MDM (`VPNProbeAddresses`); the user's own are kept but unused.
+    case managed
 }
 
 public struct TunnelProbeStatus: Codable, Equatable, Sendable {
@@ -16,7 +18,8 @@ public struct TunnelProbeStatus: Codable, Equatable, Sendable {
         self.defaults = defaults
     }
 
-    public static func resolve(custom: TunnelProbe?) -> (TunnelProbe, TunnelProbeStatus) {
+    public static func resolve(managed: TunnelProbe?, custom: TunnelProbe?) -> (TunnelProbe, TunnelProbeStatus) {
+        if let managed { return (managed, TunnelProbeStatus(addresses: managed.addresses, source: .managed)) }
         if let custom { return (custom, TunnelProbeStatus(addresses: custom.addresses, source: .custom)) }
         return (.standard, TunnelProbeStatus(addresses: TunnelProbe.standard.addresses, source: .standard))
     }

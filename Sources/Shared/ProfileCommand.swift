@@ -58,9 +58,14 @@ public struct ProfileSnapshot: Codable, Sendable {
     public var tunnelConnected: [String]?
     /// The profile a VPN trigger still owes, when activating it failed.
     public var pendingTunnelProfile: String?
+    /// True when MDM sets the triggers, so the app shows them read-only.
+    public var tunnelTriggersManaged: Bool?
     /// The VPN probe addresses in force and where they came from. Nil from a
     /// helper that predates them.
     public var tunnelProbes: TunnelProbeStatus?
+    /// What MDM set and the user cannot change. Nil from a helper that
+    /// predates it, which locked only managed rule removal.
+    public var managedLocks: ManagedLocks?
 
     public init(profiles: [Profile],
                 activeProfile: String,
@@ -77,7 +82,8 @@ public struct ProfileSnapshot: Codable, Sendable {
                 tunnelTriggers: [TunnelTrigger]? = nil,
                 tunnelServices: [TunnelService]? = nil,
                 tunnelConnected: [String]? = nil,
-                pendingTunnelProfile: String? = nil) {
+                pendingTunnelProfile: String? = nil,
+                tunnelTriggersManaged: Bool? = nil) {
         self.profiles = profiles
         self.activeProfile = activeProfile
         self.alwaysRuleCount = alwaysRuleCount
@@ -94,6 +100,7 @@ public struct ProfileSnapshot: Codable, Sendable {
         self.tunnelServices = tunnelServices
         self.tunnelConnected = tunnelConnected
         self.pendingTunnelProfile = pendingTunnelProfile
+        self.tunnelTriggersManaged = tunnelTriggersManaged
     }
 
     /// True when the current network is already bound to the active profile,
@@ -178,13 +185,18 @@ public final class ProfileCommandService: @unchecked Sendable {
     /// authoritative snapshot. It affects new flows only; nothing here touches
     /// an established connection.
     public var onPolicyChanged: ((ProfilePolicy) -> Void)?
+    /// Whether MDM sets the VPN triggers; reported in every snapshot.
+    public var tunnelTriggersManaged: (() -> Bool)?
     /// The VPN services the helper sees; reported in every snapshot.
     public var tunnelServices: (() -> [TunnelService])?
     /// The VPN probe addresses in force; reported in every snapshot.
     public var tunnelProbeStatus: (() -> TunnelProbeStatus)?
     /// Stores the user's VPN probe addresses (nil: the standard ones) and
-    /// puts the result in force. Throws when they are invalid.
+    /// puts the result in force. Throws when MDM sets them or they are invalid.
     public var setTunnelProbes: (([String]?) throws -> Void)?
+    /// What MDM set and the user cannot change; reported in every snapshot
+    /// and enforced on the profile and network commands here.
+    public var managedLocks: (() -> ManagedLocks)?
 
     public init(store: RuleStore, coordinator: ProfileCoordinator) {
         self.store = store
@@ -209,6 +221,8 @@ public final class ProfileCommandService: @unchecked Sendable {
         }
     }
 
+    private var locks: ManagedLocks { managedLocks?() ?? .none }
+
     @discardableResult
     public func execute(_ command: ProfileCommand) throws -> ProfileSnapshot {
         switch command {
@@ -217,10 +231,20 @@ public final class ProfileCommandService: @unchecked Sendable {
         case .createProfile(let name, let mode, let icon):
             // A new profile inherits every Always rule immediately because
             // layering is computed, not copied. Nothing is duplicated here.
+            if let refusal = locks.profileCreationRefusal {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             _ = try store.createProfile(name: name, mode: mode, icon: icon)
         case .updateProfile(let profile):
+            if let current = store.allProfiles().first(where: { $0.id == profile.id }),
+               let refusal = locks.profileUpdateRefusal(current: current, updated: profile) {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             publish(try store.updateProfileAndReadActivePolicy(profile).activePolicy)
         case .deleteProfile(let name):
+            if let refusal = locks.profileDeletionRefusal(name: name) {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             publish(try store.deleteProfileAndReadActivePolicy(name: name).activePolicy)
         case .setActiveProfile(let name):
             _ = try coordinator.activate(profileName: name, reason: .user)
@@ -255,8 +279,15 @@ public final class ProfileCommandService: @unchecked Sendable {
         case .refreshBlocklists:
             onBlocklistsChanged?()
         case .bindCurrentNetwork(let profileName):
+            if let mac = coordinator.currentGatewayMAC, let refusal = locks.bindingRefusal(gatewayMAC: mac),
+               store.networkBinding(forGatewayMAC: mac)?.profileName != profileName {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             _ = try coordinator.bindCurrentNetwork(toProfile: profileName)
         case .unbindNetwork(let gatewayMAC):
+            if let refusal = locks.bindingRefusal(gatewayMAC: gatewayMAC) {
+                throw ProfileValidationError.managedByOrganization(refusal)
+            }
             try coordinator.unbindNetwork(gatewayMAC: gatewayMAC)
         case .setTunnelTrigger(let trigger):
             try coordinator.setTunnelTrigger(trigger)
@@ -290,8 +321,9 @@ public final class ProfileCommandService: @unchecked Sendable {
             tunnelTriggers: try? coordinator.tunnelTriggers(),
             tunnelServices: tunnelServices?() ?? [],
             tunnelConnected: coordinator.currentTunnelConnected.map { $0.sorted() },
-            pendingTunnelProfile: coordinator.pendingTunnelSwitch?.profile
-        ).withTunnelProbes(tunnelProbeStatus?())
+            pendingTunnelProfile: coordinator.pendingTunnelSwitch?.profile,
+            tunnelTriggersManaged: tunnelTriggersManaged?() ?? false
+        ).withTunnelProbes(tunnelProbeStatus?()).withManagedLocks(managedLocks?())
     }
 
     /// Publishes the policy read in the same transaction as the change, so
@@ -307,15 +339,23 @@ public final class ProfileCommandService: @unchecked Sendable {
 /// Why a VPN probe change was refused before it reached the store.
 public enum TunnelProbeCommandError: Error, Equatable, LocalizedError {
     case unsupported
+    case managedByOrganization
 
     public var errorDescription: String? {
         switch self {
         case .unsupported: return "this helper cannot change the VPN probe addresses"
+        case .managedByOrganization: return "the VPN probe addresses are managed by your organization"
         }
     }
 }
 
 extension ProfileSnapshot {
+    func withManagedLocks(_ locks: ManagedLocks?) -> ProfileSnapshot {
+        var copy = self
+        copy.managedLocks = locks
+        return copy
+    }
+
     func withTunnelProbes(_ status: TunnelProbeStatus?) -> ProfileSnapshot {
         var copy = self
         copy.tunnelProbes = status
