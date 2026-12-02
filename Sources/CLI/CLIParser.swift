@@ -86,6 +86,15 @@ enum SettingsCommand {
     case dnsStatus
     case blocklists(refresh: Bool)
     case blocklist(id: String, enabled: Bool)
+    case vpnProbes(VPNProbesCommand)
+}
+
+/// `settings vpn-probes`: the addresses whose routes decide whether a VPN
+/// owns the default route.
+enum VPNProbesCommand {
+    case show
+    case set([String])
+    case reset
 }
 
 enum HelperSettingsCommand {
@@ -562,7 +571,7 @@ enum CLIParser {
     private static func parseSettings(_ tokens: [String]) throws -> SettingsCommand {
         var cursor = TokenCursor(tokens: tokens)
         guard let subcommand = cursor.next() else {
-            throw CLIError(.invalidArgument, message: "settings requires a setting or action.", remediation: "Use helper, speeds, launch-at-login, alerts-all-spaces, enforcement, mode, doh, dns, blocklists, or blocklist.")
+            throw CLIError(.invalidArgument, message: "settings requires a setting or action.", remediation: "Use helper, speeds, launch-at-login, alerts-all-spaces, enforcement, mode, doh, dns, blocklists, blocklist, or vpn-probes.")
         }
         switch subcommand {
         case "helper": return .helper(try parseHelperSettings(cursor.remaining()))
@@ -591,9 +600,39 @@ enum CLIParser {
                 throw CLIError(.invalidArgument, message: "settings blocklist requires an ID and on/off value.", remediation: "Use `settings blocklist ID on` or `settings blocklist ID off`.")
             }
             return .blocklist(id: id, enabled: enabled)
+        case "vpn-probes", "vpn-probe-addresses":
+            return .vpnProbes(try parseVPNProbes(cursor.remaining()))
         default:
             throw CLIError(.invalidArgument, message: "unknown settings action `\(subcommand)`.", remediation: "Run `freesnitch settings --help` for the complete list.")
         }
+    }
+
+    private static func parseVPNProbes(_ tokens: [String]) throws -> VPNProbesCommand {
+        var cursor = TokenCursor(tokens: tokens)
+        guard let action = cursor.next() else { return .show }
+        switch action {
+        case "show", "status": 
+            guard cursor.isAtEnd else { break }
+            return .show
+        case "reset", "default", "defaults":
+            guard cursor.isAtEnd else { break }
+            return .reset
+        case "set":
+            let addresses = cursor.remaining().flatMap(TunnelProbe.split)
+            guard !addresses.isEmpty else {
+                throw CLIError(.invalidArgument, message: "settings vpn-probes set needs at least one address.",
+                               remediation: "Use `settings vpn-probes set 1.1.1.1 8.8.8.8 2606:4700:4700::1111`.")
+            }
+            do { _ = try TunnelProbe(addresses: addresses) } catch {
+                throw CLIError(.invalidArgument, message: "Invalid VPN probe addresses: \(error.localizedDescription).",
+                               remediation: "Give public IP addresses, at least one IPv4, that every VPN you use routes through its tunnel.")
+            }
+            return .set(addresses)
+        default:
+            break
+        }
+        throw CLIError(.invalidArgument, message: "settings vpn-probes supports show, set ADDRESS..., or reset.",
+                       remediation: "Run `freesnitch settings vpn-probes --help`.")
     }
 
     private static func parseHelperSettings(_ tokens: [String]) throws -> HelperSettingsCommand {
@@ -679,6 +718,12 @@ enum CLIParser {
             case .dnsStatus: return "settings dns status"
             case .blocklists(let refresh): return refresh ? "settings blocklists refresh" : "settings blocklists"
             case .blocklist: return "settings blocklist"
+            case .vpnProbes(let action):
+                switch action {
+                case .show: return "settings vpn-probes"
+                case .set: return "settings vpn-probes set"
+                case .reset: return "settings vpn-probes reset"
+                }
             }
         }
     }

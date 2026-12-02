@@ -132,6 +132,7 @@ struct SettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                VPNProbeSettingsSection(profileClient: ProfileClient.shared)
                 Section("Menu bar") {
                     Toggle("Show download and upload speeds in the menu bar",
                            isOn: $state.showSpeedsInMenuBar)

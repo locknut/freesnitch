@@ -923,7 +923,7 @@ mutate_and_expect_failure stop-drops-record \
   'watermarkQueue.sync {}' ''
 mutate_and_expect_failure forget-live-policy \
   Sources/NetExt/FilterDataProvider.swift \
-  'if decision == .accepted { recordLiveWatermark(accepted) }' ''
+  'if decision == .accepted, source == .app { recordLiveWatermark(accepted) }' ''
 
 mutate_cycle_and_expect_harness_failure keep-retry-on-enable \
   $'cancel()\n            enableRequested = true' 'enableRequested = true'
