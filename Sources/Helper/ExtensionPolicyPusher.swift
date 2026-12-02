@@ -9,15 +9,18 @@ import Foundation
 /// It sends the policy on every change. Between changes it only asks the
 /// extension which policy it holds (a small status reply) every
 /// `checkInterval`, and sends the policy only when that differs from the
-/// helper's, as after an extension restart. A peer that refuses the helper
-/// (an extension too old to know it) is retried with a growing delay, so it
-/// does not log a refusal every few seconds.
+/// helper's, as after an extension restart. An extension that cannot be
+/// reached (not started yet at boot, being replaced, or refusing the helper)
+/// is retried after 1 s, doubling to at most `checkInterval`: a filter with
+/// fail-closed and MaximumPolicyAge holds only its recovery list, or a saved
+/// policy that may be the wrong profile, until a delivery arrives. Each
+/// distinct problem is logged once, not on every attempt.
 ///
 /// Only active while `isEnabled` says so: without a helper-driven feature
 /// turned on, the helper never connects to the extension.
 final class ExtensionPolicyPusher: @unchecked Sendable {
     static let checkInterval: TimeInterval = 15
-    static let maximumBackoff: TimeInterval = 600
+    static let firstRetryDelay: TimeInterval = 1
 
     typealias PolicyIdentity = (epoch: UInt64, generation: UInt64)
 
@@ -155,9 +158,14 @@ final class ExtensionPolicyPusher: @unchecked Sendable {
     private func failedLocked(_ conn: NSXPCConnection, _ problem: String) {
         dropConnection(conn)
         failures += 1
-        let delay = min(Self.maximumBackoff, Self.checkInterval * pow(2, Double(min(failures - 1, 10))))
+        let delay = min(Self.checkInterval, Self.firstRetryDelay * pow(2, Double(min(failures - 1, 10))))
         notBefore = Date().addingTimeInterval(delay)
         note(problem + " (next attempt in \(Int(delay)) s)")
+        // Retry when the delay ends rather than at the next timer tick, so an
+        // extension that comes up a moment later gets the policy at once.
+        // Several failures in a row schedule several retries; each one
+        // still waits for `notBefore`, and a later success clears it.
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.checkLocked() }
     }
 
     private func noteSuccessLocked() {

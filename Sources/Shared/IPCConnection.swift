@@ -18,6 +18,23 @@ import Foundation
     func updateSnapshot(snapshotJSON: Data, completionHandler: @escaping (Data) -> Void)
 }
 
+/// Extension side: one running filter provider instance (see
+/// `IPCConnection.addPolicyReceiver`).
+public protocol PolicyReceiver: AnyObject {
+    /// A peer handed over a rule set. Returns this instance's resulting status.
+    func deliverSnapshot(_ data: Data, from source: IPCConnection.SnapshotSource) -> SharedRuleBridge.SnapshotStatus
+    /// A peer asked which policy is in force (`register`). The helper does
+    /// this between changes instead of resending its policy.
+    func receiveCheckIn(from source: IPCConnection.SnapshotSource)
+    /// This instance's current status, for registration.
+    func currentSnapshotStatus() -> SharedRuleBridge.SnapshotStatus
+}
+
+private final class WeakPolicyReceiver {
+    weak var receiver: PolicyReceiver?
+    init(_ receiver: PolicyReceiver) { self.receiver = receiver }
+}
+
 /// App <-> Network System Extension XPC, modelled on Apple's "SimpleFirewall"
 /// sample. The extension vends an `NSXPCListener` on a mach service whose name
 /// is prefixed by the team identifier / app group; the app connects to it. The
@@ -26,7 +43,14 @@ import Foundation
 public final class IPCConnection: NSObject, @unchecked Sendable {
     public static let shared = IPCConnection()
 
+    /// Guarded by `listenerQueue`, as are the probe and retry state below.
     private var listener: NSXPCListener?
+    private let listenerQueue = DispatchQueue(label: "io.isaaclins.freesnitch.ipc-listener")
+    private var listenerProbeToken: UInt64 = 0
+    private var listenerRetryDelay: TimeInterval = IPCConnection.firstProbeDelay * 2
+    /// Set from the XPC queue when this process's own probe arrived.
+    private var selfProbeReached = false
+    private let probeLock = NSLock()
     private var currentConnection: NSXPCConnection?
     private let connectionLock = NSLock()
     private weak var delegate: AppCommunication?
@@ -38,11 +62,17 @@ public final class IPCConnection: NSObject, @unchecked Sendable {
         case helper
     }
 
-    /// Extension side: invoked when the app pushes a rule set. It returns the
-    /// provider's resulting status synchronously so the app can publish it.
-    public var onSnapshot: ((Data, SnapshotSource) -> SharedRuleBridge.SnapshotStatus)?
-    /// Extension side: supplies the current status during registration.
-    public var snapshotStatus: (() -> SharedRuleBridge.SnapshotStatus)?
+    /// Extension side: every running filter provider. macOS starts one
+    /// provider instance per enabled filter configuration, all in this one
+    /// process (for example the app's own configuration and an MDM-owned
+    /// one), and a flow must pass every one of them. Each instance therefore
+    /// receives every policy delivery and check-in. A single callback, set by
+    /// whichever instance started last, left an earlier instance without
+    /// policy, so its MaximumPolicyAge expired into fail-closed while the
+    /// helper kept delivering.
+    private var receivers: [ObjectIdentifier: WeakPolicyReceiver] = [:]
+    private let receiverLock = NSLock()
+
     /// App side: the connection made by `register` was interrupted or
     /// invalidated, so the extension can no longer reach the app and rules no
     /// longer reach the extension until the app registers again (#212). Not
@@ -68,12 +98,118 @@ public final class IPCConnection: NSObject, @unchecked Sendable {
     // MARK: - Extension side
 
     /// Called from the provider's `startFilter`. Vends the mach service the app
-    /// connects to.
+    /// and the helper connect to, once per process: a second provider instance
+    /// (a second filter configuration) shares it.
+    ///
+    /// Registering the service can fail without any callback, for example
+    /// with "Operation not permitted" while the extension being replaced
+    /// still holds the name. Nothing could then deliver policy, and a filter
+    /// with fail-closed and MaximumPolicyAge expired into the recovery list.
+    /// So the listener is checked by connecting to it from this process, and
+    /// recreated with a growing delay until that connection arrives.
     public func startListener() {
+        listenerQueue.async { [self] in
+            guard listener == nil else { return }
+            createListenerLocked()
+            scheduleListenerProbeLocked(after: Self.firstProbeDelay)
+        }
+    }
+
+    static let firstProbeDelay: TimeInterval = 1
+    static let maximumListenerRetryDelay: TimeInterval = 60
+
+    private func createListenerLocked() {
+        listener?.invalidate()
         let newListener = NSXPCListener(machServiceName: AppConstants.ipcMachServiceName)
         newListener.delegate = self
         newListener.resume()
         listener = newListener
+    }
+
+    private func scheduleListenerProbeLocked(after delay: TimeInterval) {
+        listenerQueue.asyncAfter(deadline: .now() + delay) { [self] in probeListenerLocked() }
+    }
+
+    /// Connects to the service from this process. `shouldAcceptNewConnection`
+    /// notes the arrival and refuses it, so only reaching this process's own
+    /// listener counts: a failed lookup, or a lookup answered by another
+    /// process, leaves the note unset.
+    private func probeListenerLocked() {
+        probeLock.lock()
+        selfProbeReached = false
+        probeLock.unlock()
+        listenerProbeToken &+= 1
+        let token = listenerProbeToken
+        let probe = NSXPCConnection(machServiceName: AppConstants.ipcMachServiceName, options: [.privileged])
+        probe.remoteObjectInterface = NSXPCInterface(with: ProviderCommunication.self)
+        let finish: () -> Void = { [weak self] in
+            self?.listenerQueue.async { self?.finishListenerProbeLocked(token: token, probe: probe) }
+        }
+        probe.invalidationHandler = finish
+        probe.resume()
+        let proxy = probe.remoteObjectProxyWithErrorHandler { _ in finish() } as? ProviderCommunication
+        proxy?.register { _, _ in finish() }
+        listenerQueue.asyncAfter(deadline: .now() + 5) { [weak self] in
+            self?.finishListenerProbeLocked(token: token, probe: probe)
+        }
+    }
+
+    private func finishListenerProbeLocked(token: UInt64, probe: NSXPCConnection) {
+        guard token == listenerProbeToken else { return }
+        listenerProbeToken &+= 1
+        probe.invalidate()
+        probeLock.lock()
+        let reached = selfProbeReached
+        probeLock.unlock()
+        if reached {
+            if listenerRetryDelay > Self.firstProbeDelay * 2 {
+                PSLog.info(PSLog.netext, "the network extension's XPC service is registered; the app and the helper can deliver policy again")
+            }
+            listenerRetryDelay = Self.firstProbeDelay * 2
+            return
+        }
+        PSLog.error(PSLog.netext, "the network extension's XPC service is not reachable, so no policy can be delivered; registering it again in \(public: Int(listenerRetryDelay)) s")
+        let delay = listenerRetryDelay
+        listenerRetryDelay = min(listenerRetryDelay * 2, Self.maximumListenerRetryDelay)
+        listenerQueue.asyncAfter(deadline: .now() + delay) { [self] in
+            createListenerLocked()
+            scheduleListenerProbeLocked(after: Self.firstProbeDelay)
+        }
+    }
+
+    /// Called from the provider's `startFilter`, before it can be reached.
+    public func addPolicyReceiver(_ receiver: PolicyReceiver) {
+        receiverLock.lock()
+        receivers[ObjectIdentifier(receiver)] = WeakPolicyReceiver(receiver)
+        receiverLock.unlock()
+    }
+
+    /// Called from the provider's `stopFilter`.
+    public func removePolicyReceiver(_ receiver: PolicyReceiver) {
+        receiverLock.lock()
+        receivers[ObjectIdentifier(receiver)] = nil
+        receiverLock.unlock()
+    }
+
+    private func liveReceivers() -> [PolicyReceiver] {
+        receiverLock.lock()
+        defer { receiverLock.unlock() }
+        receivers = receivers.filter { $0.value.receiver != nil }
+        return receivers.values.compactMap(\.receiver)
+    }
+
+    fileprivate func checkIn(from source: SnapshotSource) {
+        for receiver in liveReceivers() { receiver.receiveCheckIn(from: source) }
+    }
+
+    /// The one status a sender sees for all provider instances: the first
+    /// one not ready, otherwise the oldest policy held. A sender that resends
+    /// whenever the reply differs from its own policy then also reaches an
+    /// instance that started after its last delivery. Nil when no instance
+    /// is running.
+    public static func combinedStatus(_ statuses: [SharedRuleBridge.SnapshotStatus]) -> SharedRuleBridge.SnapshotStatus? {
+        if let notReady = statuses.first(where: { $0.state != .ready }) { return notReady }
+        return statuses.min { ($0.epoch ?? 0, $0.generation ?? 0) < ($1.epoch ?? 0, $1.generation ?? 0) }
     }
 
     /// Called from the provider to ask the app about a flow. Returns false if no
@@ -210,6 +346,14 @@ public final class IPCConnection: NSObject, @unchecked Sendable {
 
 extension IPCConnection: NSXPCListenerDelegate {
     public func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+        // This process's own listener check (`probeListenerLocked`): note
+        // that the service reached us, and refuse the connection.
+        if newConnection.processIdentifier == getpid() {
+            probeLock.lock()
+            selfProbeReached = true
+            probeLock.unlock()
+            return false
+        }
         // The helper is checked against its own, narrower requirement; every
         // other peer must pass the GUI's.
         let fromHelper = XPCPeerValidator.isTrustedHelper(newConnection)
@@ -280,7 +424,7 @@ extension IPCConnection: NSXPCListenerDelegate {
 
 extension IPCConnection: ProviderCommunication {
     public func register(_ completionHandler: @escaping (Bool, Data) -> Void) {
-        let status = snapshotStatus?()
+        let status = Self.combinedStatus(liveReceivers().map { $0.currentSnapshotStatus() })
             ?? .unavailable(String(localized: "Network extension has not received a rule snapshot from the GUI."))
         completionHandler(true, Self.encodeStatus(status))
     }
@@ -294,7 +438,7 @@ extension IPCConnection: ProviderCommunication {
 
     fileprivate func updateSnapshot(snapshotJSON: Data, source: SnapshotSource,
                                     completionHandler: @escaping (Data) -> Void) {
-        let status = onSnapshot?(snapshotJSON, source)
+        let status = Self.combinedStatus(liveReceivers().map { $0.deliverSnapshot(snapshotJSON, from: source) })
             ?? .unavailable(String(localized: "Network extension is not ready to receive rule snapshots."))
         completionHandler(Self.encodeStatus(status))
     }
@@ -314,6 +458,7 @@ private final class ProviderEndpoint: NSObject, ProviderCommunication {
 
     func register(_ completionHandler: @escaping (Bool, Data) -> Void) {
         guard let owner else { completionHandler(false, Data()); return }
+        owner.checkIn(from: source)
         owner.register(completionHandler)
     }
 
