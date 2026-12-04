@@ -70,13 +70,12 @@ final class CLIRunner {
         let helper = CLIHelperClient()
         let helperStatus = try await helper.prepare()
         let dohUpstream = try await helper.getDoH()
-        let extensionInspection = await ExtensionInspector.inspect()
+        let extensionInspection = await ExtensionInspector.inspect(link: helperStatus.extensionLink)
         let report = statusReport(helperStatus: helperStatus, dohUpstream: dohUpstream, extensionReport: extensionInspection.report)
         return CommandResult(data: report, human: humanStatus(report))
     }
 
     private func doctor() async -> CommandResult {
-        let extensionInspection = await ExtensionInspector.inspect()
         let helper = CLIHelperClient()
         var helperStatus: HelperStatus?
         var helperError: CLIError?
@@ -87,12 +86,14 @@ final class CLIRunner {
         } catch {
             helperError = CLIError(.internalFailure, message: error.localizedDescription)
         }
+        let extensionInspection = await ExtensionInspector.inspect(link: helperStatus?.extensionLink)
 
         let pf = PFProbe.read(helperStatus: helperStatus)
         var findings: [DoctorFinding] = []
         appendHelperFindings(findings: &findings, status: helperStatus, error: helperError, observedVersion: helper.observedVersion,
                              observedAppPath: helper.observedAppPath)
         appendExtensionFindings(findings: &findings, inspection: extensionInspection)
+        Self.appendTamperFindings(findings: &findings, status: helperStatus)
         appendPFFinding(findings: &findings, report: pf)
 
         let healthy = findings.allSatisfy { $0.state != "problem" }
@@ -843,7 +844,9 @@ final class CLIRunner {
                      activeRules: status.activeRules,
                      blockedToday: status.blockedToday,
                      policyGeneration: status.policyGeneration,
-                     connectionHistoryWriteFailure: status.connectionHistoryWriteFailure)
+                     connectionHistoryWriteFailure: status.connectionHistoryWriteFailure,
+                     extensionLink: status.extensionLink,
+                     launchdDisabled: status.launchdDisabled)
     }
 
     private func filterRules(_ rules: [Rule], options: RulesListOptions) -> [Rule] {
@@ -1099,10 +1102,11 @@ final class CLIRunner {
           DNS proxy on port \(report.helper.dnsProxyPort): \(report.helper.dnsProxySummary)
           DoH upstream: \(report.dohUpstream)
           Connection history: \(Self.connectionHistoryLine(report.helper))
+          Helper starts at boot: \(Self.launchdLine(report.helper.launchdDisabled))
           Extension approval: \(report.extensionStatus.approval)
-          Extension XPC running: \(report.extensionStatus.running)
-          Filter configuration: \(report.extensionStatus.filterConfiguration) (enabled \(report.extensionStatus.filterEnabled))
-          Rule snapshot (direct extension XPC): \(report.extensionStatus.snapshot.state)\(report.extensionStatus.snapshot.ruleCount.map { " (\($0) rules)" } ?? "")\(report.extensionStatus.snapshot.generation.map { " generation \($0)" } ?? "")
+          Extension (via helper): \(Self.extensionLinkLine(report.helper.extensionLink))
+          Filter configuration (as last set by the app): \(report.extensionStatus.filterConfiguration) (enabled \(report.extensionStatus.filterEnabled))
+          Rule snapshot: \(report.extensionStatus.snapshot.state)\(report.extensionStatus.snapshot.ruleCount.map { " (\($0) rules)" } ?? "")\(report.extensionStatus.snapshot.generation.map { " generation \($0)" } ?? "")
         \(report.extensionStatus.message.map { "  Detail: \($0)" } ?? "")
         """
     }
@@ -1262,20 +1266,20 @@ final class CLIRunner {
             case "yes":
                 findings.append(DoctorFinding(id: "extension_running", state: "ok", message: "The network extension XPC listener is running.", action: "No action needed.", exitCode: nil))
             case "no":
-                findings.append(DoctorFinding(id: "extension_running", state: "problem", message: "The network extension is not answering its XPC service.", action: "Approve and activate the extension, ensure the filter configuration is enabled, and rerun doctor.", exitCode: CLIExitCode.extensionNotApproved.rawValue))
+                findings.append(DoctorFinding(id: "extension_running", state: "problem", message: "The helper cannot reach the network extension's XPC service, so no policy reaches the filter.", action: "Check that the extension is approved and a filter configuration is enabled. " + Self.restartAfterUpdateAdvice, exitCode: CLIExitCode.extensionNotApproved.rawValue))
             default:
-                findings.append(DoctorFinding(id: "extension_running", state: "unknown", message: "The CLI cannot inspect the network extension's direct XPC state on the live shipping setup, so running is unknown.", action: "Do not infer an extension failure from this finding. A helper-mediated extension health query is required for a direct running check.", exitCode: nil))
+                findings.append(DoctorFinding(id: "extension_running", state: "unknown", message: "The helper did not report the network extension, so whether it is running is unknown.", action: "Do not infer an extension failure from this finding. Make sure the helper is reachable and current, then rerun doctor.", exitCode: nil))
             }
         }
 
         if inspection.approvalState == "not-in-build" {
             findings.append(DoctorFinding(id: "filter_snapshot", state: "ok", message: "No network extension snapshot is expected in this monitor-only build.", action: "Use the firewall build to test rule snapshot delivery.", exitCode: nil))
         } else if inspection.snapshotState == "ready" {
-            findings.append(DoctorFinding(id: "filter_snapshot", state: "ok", message: "A rule snapshot was delivered over XPC and is ready for filtering.", action: "No action needed.", exitCode: nil))
+            findings.append(DoctorFinding(id: "filter_snapshot", state: "ok", message: "The network extension holds a ready rule snapshot.", action: "No action needed.", exitCode: nil))
         } else if inspection.runningState == "yes" {
-            findings.append(DoctorFinding(id: "filter_snapshot", state: "problem", message: "The extension is running but has no ready rule snapshot from a trusted client.", action: "Run `freesnitch mode alert` or a rules mutation to deliver a snapshot, then rerun doctor. Filtering remains fail-open until one arrives.", exitCode: CLIExitCode.snapshotMissing.rawValue))
+            findings.append(DoctorFinding(id: "filter_snapshot", state: "problem", message: "The extension is running but has no ready rule snapshot from a trusted client.", action: "Run `freesnitch mode alert` or a rules mutation to deliver a snapshot, then rerun doctor. Until one arrives the filter fails open, or with fail-closed on, allows only its recovery list.", exitCode: CLIExitCode.snapshotMissing.rawValue))
         } else {
-            findings.append(DoctorFinding(id: "filter_snapshot", state: "unknown", message: "The CLI cannot query the extension's direct XPC snapshot state on the live shipping setup, so the rule snapshot is unknown.", action: "Do not infer a missing snapshot from this finding. Use a rule mutation to test snapshot delivery; a helper-mediated health query is required for a persistent status check.", exitCode: nil))
+            findings.append(DoctorFinding(id: "filter_snapshot", state: "unknown", message: "The rule snapshot is unknown because the helper did not reach the network extension.", action: "Do not infer a missing snapshot from this finding. Fix the extension finding above, then rerun doctor.", exitCode: nil))
         }
     }
 
