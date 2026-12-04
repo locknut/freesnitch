@@ -446,7 +446,17 @@ public struct HelperStatus: Codable, Sendable {
     /// anything that reads saved connections can say the list is not
     /// complete (#277). Nil when every save worked, or from an older helper.
     public var connectionHistoryWriteFailure: ConnectionHistoryWriteFailure?
-    public init(version: String, running: Bool, pfctlActive: Bool, pfctlError: String? = nil, dnsProxyActive: Bool, dnsProxyPort: Int, activeRules: Int, blockedToday: Int, mode: AppMode = .alert, policyGeneration: UInt64? = nil, installedVersion: String? = nil, appPath: String? = nil, dnsProxyFailedListeners: [DNSListenerFailure]? = nil, connectionHistoryWriteFailure: ConnectionHistoryWriteFailure? = nil) {
+    /// The network extension as the helper last reached it, so the command
+    /// line can report the extension without its own XPC access (#234).
+    /// Nil from an older helper.
+    public var extensionLink: ExtensionLinkStatus?
+    /// True when launchd has the helper's job marked disabled, so it will not
+    /// start at the next boot even though it runs now (`launchctl disable`).
+    /// Nil when it could not be read, or from an older helper.
+    public var launchdDisabled: Bool?
+    public init(version: String, running: Bool, pfctlActive: Bool, pfctlError: String? = nil, dnsProxyActive: Bool, dnsProxyPort: Int, activeRules: Int, blockedToday: Int, mode: AppMode = .alert, policyGeneration: UInt64? = nil, installedVersion: String? = nil, appPath: String? = nil, dnsProxyFailedListeners: [DNSListenerFailure]? = nil, connectionHistoryWriteFailure: ConnectionHistoryWriteFailure? = nil, extensionLink: ExtensionLinkStatus? = nil, launchdDisabled: Bool? = nil) {
+        self.extensionLink = extensionLink
+        self.launchdDisabled = launchdDisabled
         self.connectionHistoryWriteFailure = connectionHistoryWriteFailure
         self.appPath = appPath
         self.dnsProxyFailedListeners = dnsProxyFailedListeners
@@ -479,6 +489,91 @@ public struct HelperStatus: Codable, Sendable {
         let down = Set(failed.map { "\($0.transport) \($0.address)" })
         if all.isSubset(of: down) { return "not serving, " + detail }
         return (dnsProxyActive ? "running, but " : "only partly running, ") + detail
+    }
+}
+
+/// What the helper knows about the network extension from its own XPC
+/// connection to it: the policy check-ins it makes while it delivers policy,
+/// or a one-off status query otherwise.
+public struct ExtensionLinkStatus: Codable, Sendable, Equatable {
+    /// True while the helper delivers policy and checks in every 15 s; the
+    /// fields then describe the last check-in. False: they come from a
+    /// status query made for this report.
+    public var helperDelivers: Bool
+    /// Whether the extension answered the last attempt. Nil before any.
+    public var reachable: Bool?
+    /// The last answer from the extension.
+    public var lastContact: Date?
+    /// The first failed attempt of the current run of failures.
+    public var failingSince: Date?
+    /// Why the last attempt failed.
+    public var problem: String?
+    /// The extension's answer: "ready", "unavailable" or "invalid".
+    public var snapshotState: String?
+    public var ruleCount: Int?
+    public var generation: UInt64?
+    /// Whether the extension holds the helper's current policy, live.
+    public var policyInSync: Bool?
+    /// The extension's own build (CFBundleVersion).
+    public var extensionVersion: String?
+    /// Filter provider instances running, one per enabled filter
+    /// configuration (the app's own, an MDM-installed one).
+    public var filterInstances: Int?
+    /// Fail-closed is configured on at least one filter.
+    public var failClosed: Bool?
+    /// At least one filter is judging flows by its recovery list only.
+    public var onRecoveryList: Bool?
+
+    public init(helperDelivers: Bool, reachable: Bool? = nil, lastContact: Date? = nil, failingSince: Date? = nil,
+                problem: String? = nil, snapshotState: String? = nil, ruleCount: Int? = nil, generation: UInt64? = nil,
+                policyInSync: Bool? = nil, extensionVersion: String? = nil, filterInstances: Int? = nil,
+                failClosed: Bool? = nil, onRecoveryList: Bool? = nil) {
+        self.helperDelivers = helperDelivers
+        self.reachable = reachable
+        self.lastContact = lastContact
+        self.failingSince = failingSince
+        self.problem = problem
+        self.snapshotState = snapshotState
+        self.ruleCount = ruleCount
+        self.generation = generation
+        self.policyInSync = policyInSync
+        self.extensionVersion = extensionVersion
+        self.filterInstances = filterInstances
+        self.failClosed = failClosed
+        self.onRecoveryList = onRecoveryList
+    }
+
+    /// How long the extension has been unreachable, when it is.
+    public func unreachableFor(now: Date = Date()) -> TimeInterval? {
+        guard reachable == false, let failingSince else { return nil }
+        return max(0, now.timeIntervalSince(failingSince))
+    }
+
+    /// Unreachable for a minute or more. Seen after an extension update,
+    /// when macOS leaves the new extension without its XPC service until a
+    /// restart; the helper's retries cannot clear that.
+    public func persistentlyUnreachable(now: Date = Date()) -> Bool {
+        (unreachableFor(now: now) ?? 0) >= 60
+    }
+}
+
+/// Reads whether launchd has a job marked disabled from the output of
+/// `launchctl print-disabled system`, whose lines look like
+/// `"label" => disabled` (or `=> true` on older macOS).
+public enum LaunchdDisabledList {
+    public static func isDisabled(label: String, in output: String) -> Bool? {
+        for line in output.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("\"\(label)\"") else { continue }
+            guard let value = trimmed.components(separatedBy: "=>").last?.trimmingCharacters(in: .whitespaces) else { return nil }
+            switch value {
+            case "disabled", "true": return true
+            case "enabled", "false": return false
+            default: return nil
+            }
+        }
+        // Not listed: launchd holds no override, so the job is enabled.
+        return output.contains("disabled services") ? false : nil
     }
 }
 

@@ -393,6 +393,16 @@ public enum SharedRuleBridge {
         public var epoch: UInt64?
         public var rejection: RejectionReason?
         public var message: String?
+        /// Set only in the extension's answer to a status query (`register`),
+        /// never on a delivery acknowledgement, so the helper and the command
+        /// line can report the extension itself. Nil from older extensions.
+        public var extensionVersion: String?
+        /// Filter provider instances running in the extension process.
+        public var filterInstances: Int?
+        /// Fail-closed is configured on at least one filter.
+        public var failClosed: Bool?
+        /// At least one filter is judging flows by its recovery list only.
+        public var onRecoveryList: Bool?
 
         public init(state: State,
                     mode: AppMode? = nil,

@@ -108,7 +108,7 @@ do {
     ipc.addPolicyReceiver(transient)
 }
 ipc.register { _, data in registered = try? SharedRuleBridge.decodeStatus(data) }
-check("a released instance is not kept or reported", registered == ready(2, 9))
+check("a released instance is not kept or reported", registered?.state == .ready && registered?.epoch == 2 && registered?.generation == 9 && registered?.filterInstances == 1)
 ipc.removePolicyReceiver(second)
 ipc.register { _, data in registered = try? SharedRuleBridge.decodeStatus(data) }
 check("with no instance running, registration reports no policy", registered?.state == .unavailable)

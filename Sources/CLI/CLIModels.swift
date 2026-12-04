@@ -54,6 +54,12 @@ struct HelperReport: Encodable {
     let policyGeneration: UInt64?
     /// Connections the helper could not save since it started (#277).
     let connectionHistoryWriteFailure: ConnectionHistoryWriteFailure?
+    /// The network extension as the helper reaches it (#234). Absent when
+    /// the helper predates it.
+    var extensionLink: ExtensionLinkStatus? = nil
+    /// True when launchd has the helper marked disabled: it will not start
+    /// at the next boot. Absent when unknown.
+    var launchdDisabled: Bool? = nil
 }
 
 struct BlocklistReport: Encodable {

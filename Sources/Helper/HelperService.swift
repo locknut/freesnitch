@@ -1102,6 +1102,87 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
         diagnosticsLock.unlock()
         let policy = authoritativePolicyState()
         let dnsState = dns.listenerState
+        // The launchd read (at most 2 s) and the extension query (at most
+        // 1.5 s) run side by side, so the reply stays inside the command
+        // line's 3 s status limit.
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var launchdDisabled: Bool?
+        var link: ExtensionLinkStatus?
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let value = Self.launchdDisabled()
+            lock.lock(); launchdDisabled = value; lock.unlock()
+            group.leave()
+        }
+        if let pusher = extensionPusher {
+            group.enter()
+            pusher.linkStatus { value in
+                lock.lock(); link = value; lock.unlock()
+                group.leave()
+            }
+        }
+        group.notify(queue: .global(qos: .userInitiated)) { [self] in
+            lock.lock()
+            let (disabled, extensionLink) = (launchdDisabled, link)
+            lock.unlock()
+            replyStatus(reply, pfctlError: pfctlError, policy: policy, dnsState: dnsState,
+                        link: extensionLink, launchdDisabled: disabled)
+        }
+    }
+
+    /// Whether launchd has this helper's job marked disabled: it runs now,
+    /// but will not start at the next boot. Nil when it cannot be read.
+    static func launchdDisabled() -> Bool? {
+        launchdDisabledLock.lock()
+        let cached = launchdDisabledCache
+        launchdDisabledLock.unlock()
+        if let cached, Date().timeIntervalSince(cached.at) < 10 { return cached.value }
+        // Read without the lock, so a slow read never holds up another
+        // status request; two overlapping reads just both store.
+        let value = readLaunchdDisabled()
+        launchdDisabledLock.lock()
+        launchdDisabledCache = (value, Date())
+        launchdDisabledLock.unlock()
+        return value
+    }
+
+    static let launchdReadTimeout: TimeInterval = 2
+
+    private static let launchdDisabledLock = NSLock()
+    nonisolated(unsafe) private static var launchdDisabledCache: (value: Bool?, at: Date)?
+
+    private static func readLaunchdDisabled() -> Bool? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["print-disabled", "system"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        do { try process.run() } catch { return nil }
+        // Drain the pipe while waiting, so a long listing cannot fill it and
+        // stall launchctl until the limit.
+        let read = DispatchSemaphore(value: 0)
+        var data = Data()
+        DispatchQueue.global(qos: .utility).async {
+            data = output.fileHandleForReading.readDataToEndOfFile()
+            read.signal()
+        }
+        guard exited.wait(timeout: .now() + launchdReadTimeout) == .success else {
+            // Never let a hung launchctl hang the status reply: unknown.
+            process.terminate()
+            return nil
+        }
+        guard read.wait(timeout: .now() + 1) == .success, process.terminationStatus == 0 else { return nil }
+        return LaunchdDisabledList.isDisabled(label: AppConstants.bundleIdHelper, in: String(decoding: data, as: UTF8.self))
+    }
+
+    private func replyStatus(_ reply: @escaping (Data) -> Void, pfctlError: String?,
+                             policy: (mode: AppMode, generation: UInt64, ruleCount: Int),
+                             dnsState: (running: Bool, failed: [DNSListenerFailure]),
+                             link: ExtensionLinkStatus?, launchdDisabled: Bool?) {
         let s = HelperStatus(
             version: Self.runningVersion,
             running: netmon.isRunning,
@@ -1116,7 +1197,9 @@ final class HelperService: NSObject, HelperProtocol, @unchecked Sendable {
             installedVersion: Self.installedVersion,
             appPath: AppBundleIdentity.runningAppPath,
             dnsProxyFailedListeners: dnsState.failed,
-            connectionHistoryWriteFailure: connectionHistoryHealth.snapshot()
+            connectionHistoryWriteFailure: connectionHistoryHealth.snapshot(),
+            extensionLink: link,
+            launchdDisabled: launchdDisabled
         )
         reply((try? FreeSnitchWireCodec.encode(s)) ?? Data())
     }
