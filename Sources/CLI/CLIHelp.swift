@@ -198,22 +198,23 @@ enum CLIHelp {
     Usage: freesnitch status [--json]
 
     Shows the helper version and reachability, current mode, enforcement state,
-    macOS system extension approval, GUI-published filter configuration, and
-    direct extension XPC state. The bare CLI cannot inspect the live app-group
-    XPC service, so extension running and rule snapshot are reported as unknown
-    rather than inferred from a failed query. Rule mutation commands separately
-    report whether snapshot delivery was verified.
+    whether the helper starts at boot, macOS system extension approval, the
+    filter configuration as the app last set it, and the network extension as
+    the helper reaches it: running build, filters running, whether it holds
+    the helper's policy, and fail-closed state. The CLI has no XPC access of
+    its own to the live extension, so without a current helper that part is
+    unknown rather than inferred from a failed query.
     """
 
     private static let doctor = """
     Usage: freesnitch doctor [--json]
 
-    Runs independent checks for helper reachability and version, system
-    extension approval, filter configuration, direct extension XPC state, and
-    pf anchor syntax. The bare CLI cannot inspect the live app-group XPC
-    service, so running and rule snapshot findings are UNKNOWN, not PROBLEM.
-    Rule mutation commands can still report whether snapshot delivery was
-    verified. Every provable problem includes what is wrong and what to do next.
+    Runs independent checks for helper reachability and version, whether the
+    helper starts at boot, system extension approval, filter configuration,
+    the extension as the helper reaches it (running, rule snapshot, fail-closed
+    recovery list), and pf anchor syntax. Without a current helper the
+    extension findings are UNKNOWN, not PROBLEM. Every provable problem
+    includes what is wrong and what to do next.
     """
 
     private static let mode = """

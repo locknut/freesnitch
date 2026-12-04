@@ -26,7 +26,11 @@ struct FilterObservation: Sendable {
 }
 
 enum ExtensionInspector {
-    static func inspect(presence: EmbeddedExtensionPresence = CLIAppBundle.embeddedNetworkExtension) async -> ExtensionInspection {
+    /// `link` is the extension as the helper reaches it. Without one (an
+    /// older or unreachable helper) running and snapshot stay unknown: the
+    /// command line has no XPC access of its own to the live extension.
+    static func inspect(presence: EmbeddedExtensionPresence = CLIAppBundle.embeddedNetworkExtension,
+                        link: ExtensionLinkStatus? = nil) async -> ExtensionInspection {
         let system: SystemExtensionObservation
         let filter: FilterObservation
         var bundleInspectionError: String?
@@ -44,20 +48,33 @@ enum ExtensionInspector {
             filter = FilterObservation(configuration: "unknown", enabled: "unknown", detail: "")
         }
 
-        let xpcMessage = "The bare CLI cannot inspect the network extension's app-group XPC service on the live shipping setup. Direct extension running and rule snapshot state are unknown; approval and filter configuration are reported separately."
-        let snapshot = SnapshotReport(state: "unknown",
+        let linked = presence == .present ? link : nil
+        let running: String
+        let xpcMessage: String
+        switch linked?.reachable {
+        case true?:
+            running = "yes"
+            xpcMessage = ""
+        case false?:
+            running = "no"
+            xpcMessage = "The helper cannot reach the network extension's XPC service: \((linked?.problem ?? "no answer").trimmingCharacters(in: CharacterSet(charactersIn: ". ")))."
+        case nil:
+            running = "unknown"
+            xpcMessage = "The helper has not reported the network extension, so its running and rule snapshot state are unknown; approval and filter configuration are reported separately."
+        }
+        let snapshot = SnapshotReport(state: linked?.snapshotState ?? "unknown",
                                       mode: nil,
-                                      ruleCount: nil,
+                                      ruleCount: linked?.ruleCount,
                                       updatedAt: nil,
-                                      generation: nil,
-                                      message: xpcMessage)
+                                      generation: linked?.generation,
+                                      message: xpcMessage.isEmpty ? nil : xpcMessage)
         let message = [system.detail, filter.detail, xpcMessage]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         let report = ExtensionReport(
             identifier: AppConstants.bundleIdNetExt,
             approval: system.state,
-            running: "unknown",
+            running: running,
             filterConfiguration: filter.configuration,
             filterEnabled: filter.enabled,
             snapshot: snapshot,
@@ -69,7 +86,7 @@ enum ExtensionInspector {
                                    filterConfigurationState: filter.configuration,
                                    filterEnabledState: filter.enabled,
                                    snapshotState: snapshot.state,
-                                   runningState: "unknown",
+                                   runningState: running,
                                    bundleInspectionError: bundleInspectionError)
     }
 }
@@ -275,4 +292,59 @@ enum PFProbe {
 enum PFManagerName {
     static let anchor = "puresnitch"
     static let path = "/etc/pf.anchors/puresnitch"
+}
+
+extension CLIRunner {
+    static let restartAfterUpdateAdvice = "If FreeSnitch was updated recently, restart the Mac: macOS sometimes leaves an updated network extension without its XPC service until a restart, and nothing else clears it."
+
+    static func launchdLine(_ disabled: Bool?) -> String {
+        switch disabled {
+        case true?: return "NO, launchd has the helper marked disabled (undo: sudo launchctl enable system/\(AppConstants.bundleIdHelper))"
+        case false?: return "yes"
+        case nil: return "unknown"
+        }
+    }
+
+    /// One line for the extension as the helper reaches it.
+    static func extensionLinkLine(_ link: ExtensionLinkStatus?, now: Date = Date()) -> String {
+        guard let link else { return "unknown (the helper did not report it)" }
+        guard link.reachable != false else {
+            let since = link.unreachableFor(now: now).map { " for \(Int($0)) s" } ?? ""
+            let problem = (link.problem ?? "no answer").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            var line = "NOT reachable\(since): \(problem)"
+            if link.persistentlyUnreachable(now: now) { line += ". " + restartAfterUpdateAdvice }
+            return line
+        }
+        guard link.reachable == true else { return "not checked yet" }
+        var parts = ["reachable"]
+        if let version = link.extensionVersion { parts.append("build \(version)") }
+        if let instances = link.filterInstances { parts.append("\(instances) filter\(instances == 1 ? "" : "s") running") }
+        if let inSync = link.policyInSync { parts.append(inSync ? "policy in sync" : "policy NOT in sync with the helper") }
+        if link.failClosed == true {
+            parts.append(link.onRecoveryList == true ? "fail-closed: ON RECOVERY LIST ONLY" : "fail-closed: on, policy in force")
+        }
+        if !link.helperDelivers { parts.append("checked now; the helper does not deliver policy") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Signs that FreeSnitch was switched off or cut off behind the user's
+    /// back: the helper marked disabled in launchd, or filters held on their
+    /// recovery list.
+    static func appendTamperFindings(findings: inout [DoctorFinding], status: HelperStatus?) {
+        guard let status else { return }
+        if status.launchdDisabled == true {
+            findings.append(DoctorFinding(id: "helper_launchd", state: "problem",
+                                          message: "launchd has the FreeSnitch helper marked disabled. It runs now, but it will not start at the next boot.",
+                                          action: "Run `sudo launchctl enable system/\(AppConstants.bundleIdHelper)`, then rerun doctor.",
+                                          exitCode: nil))
+        }
+        if let link = status.extensionLink, link.reachable == true, link.onRecoveryList == true {
+            findings.append(DoctorFinding(id: "extension_fail_closed", state: "problem",
+                                          message: "At least one filter is fail-closed on its recovery list: no current policy is in force, so only the recovery entries are allowed.",
+                                          action: link.policyInSync == false
+                                            ? "The helper is resending its policy; rerun doctor in a few seconds. If it persists, check the helper's log."
+                                            : "Check that the helper is running and delivers policy, then rerun doctor.",
+                                          exitCode: nil))
+        }
+    }
 }

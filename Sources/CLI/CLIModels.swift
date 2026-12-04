@@ -62,6 +62,12 @@ struct HelperReport: Encodable {
     let monitorSourceFailures: [MonitorSourceFailure]?
     /// "running", "stopped", or which source is down and what is missing.
     let monitorSummary: String
+    /// The network extension as the helper reaches it (#234). Absent when
+    /// the helper predates it.
+    var extensionLink: ExtensionLinkStatus? = nil
+    /// True when launchd has the helper marked disabled: it will not start
+    /// at the next boot. Absent when unknown.
+    var launchdDisabled: Bool? = nil
 }
 
 struct BlocklistReport: Encodable {

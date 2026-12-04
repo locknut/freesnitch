@@ -25,6 +25,14 @@ final class ExtensionPolicyPusher: @unchecked Sendable {
     private var lastProblem: String?
     private var failures = 0
     private var notBefore = Date.distantPast
+    /// What the last check-in learned, for status reports. On `queue`.
+    private var link = ExtensionLinkStatus(helperDelivers: false)
+    /// Short: the command line waits 3 s for the whole helper status.
+    static let statusQueryTimeout: TimeInterval = 1.5
+    /// A status query answers repeated status requests (the app polls) for
+    /// this long, so they do not each reach the extension.
+    static let statusQueryReuse: TimeInterval = 10
+    private var lastQuery: (link: ExtensionLinkStatus, at: Date)?
 
     /// `snapshot` throws when the policy can't be read in full, so nothing
     /// partial is sent.
@@ -74,7 +82,9 @@ final class ExtensionPolicyPusher: @unchecked Sendable {
             self?.queue.async {
                 guard let self else { return }
                 self.noteSuccessLocked()
-                guard let ours = self.current() else { return }
+                let ours = self.current()
+                self.link = Self.describe(status, ours: ours, helperDelivers: true)
+                guard let ours else { return }
                 if let status, status.isReady, status.epoch == ours.epoch, status.generation == ours.generation { return }
                 self.sendLocked()
             }
@@ -148,6 +158,10 @@ final class ExtensionPolicyPusher: @unchecked Sendable {
     private func failedLocked(_ conn: NSXPCConnection, _ problem: String) {
         dropConnection(conn)
         failures += 1
+        link.helperDelivers = true
+        link.reachable = false
+        link.problem = problem
+        if link.failingSince == nil { link.failingSince = Date() }
         let delay = min(Self.checkInterval, Self.firstRetryDelay * pow(2, Double(min(failures - 1, 10))))
         notBefore = Date().addingTimeInterval(delay)
         note(problem + " (next attempt in \(Int(delay)) s)")
@@ -161,6 +175,89 @@ final class ExtensionPolicyPusher: @unchecked Sendable {
     private func noteSuccessLocked() {
         failures = 0
         notBefore = .distantPast
+    }
+
+    /// The extension as this helper sees it. While the helper delivers
+    /// policy that is the last check-in (at most 15 s old); otherwise one
+    /// read-only status query is made now, answered within
+    /// `statusQueryTimeout`. It never checks in.
+    func linkStatus(_ completion: @escaping (ExtensionLinkStatus) -> Void) {
+        queue.async { [self] in
+            if enabledLocked() {
+                var link = self.link
+                link.helperDelivers = true
+                completion(link)
+                return
+            }
+            if let lastQuery, Date().timeIntervalSince(lastQuery.at) < Self.statusQueryReuse {
+                completion(lastQuery.link)
+                return
+            }
+            queryOnceLocked { [weak self] link in
+                self?.queue.async { self?.lastQuery = (link, Date()) }
+                completion(link)
+            }
+        }
+    }
+
+    private func queryOnceLocked(_ completion: @escaping (ExtensionLinkStatus) -> Void) {
+        let conn = NSXPCConnection(machServiceName: AppConstants.ipcMachServiceName, options: [.privileged])
+        conn.exportedInterface = NSXPCInterface(with: AppCommunication.self)
+        conn.exportedObject = HelperAppCommunication()
+        conn.remoteObjectInterface = NSXPCInterface(with: ProviderCommunication.self)
+        let lock = NSLock()
+        var answered = false
+        let started = Date()
+        let finish: (ExtensionLinkStatus) -> Void = { link in
+            lock.lock()
+            let first = !answered
+            answered = true
+            lock.unlock()
+            guard first else { return }
+            conn.invalidate()
+            completion(link)
+        }
+        let failed: (String) -> Void = { problem in
+            finish(ExtensionLinkStatus(helperDelivers: false, reachable: false, failingSince: started, problem: problem))
+        }
+        conn.resume()
+        guard let proxy = conn.remoteObjectProxyWithErrorHandler({ error in
+            failed("not reachable: \(error.localizedDescription)")
+        }) as? ProviderCommunication else {
+            failed("the XPC proxy could not be created")
+            return
+        }
+        queue.asyncAfter(deadline: .now() + Self.statusQueryTimeout) {
+            failed("no answer within \(Int(Self.statusQueryTimeout)) s")
+        }
+        // readStatus, not register: a status report must not count as a
+        // check-in, which would keep a policy fresh under MaximumPolicyAge.
+        proxy.readStatus { [weak self] response in
+            let status = try? SharedRuleBridge.decodeStatus(response)
+            let ours = self?.current()
+            finish(Self.describe(status, ours: ours, helperDelivers: false))
+        }
+    }
+
+    /// A status answer as a link report. An answer ends any run of failures.
+    static func describe(_ status: SharedRuleBridge.SnapshotStatus?, ours: PolicyIdentity?,
+                         helperDelivers: Bool, now: Date = Date()) -> ExtensionLinkStatus {
+        var link = ExtensionLinkStatus(helperDelivers: helperDelivers, reachable: true, lastContact: now)
+        guard let status else {
+            link.problem = "the extension's answer could not be read"
+            return link
+        }
+        link.snapshotState = status.state.rawValue
+        link.ruleCount = status.isReady ? status.ruleCount : nil
+        link.generation = status.generation
+        if let ours {
+            link.policyInSync = status.isReady && status.epoch == ours.epoch && status.generation == ours.generation
+        }
+        link.extensionVersion = status.extensionVersion
+        link.filterInstances = status.filterInstances
+        link.failClosed = status.failClosed
+        link.onRecoveryList = status.onRecoveryList
+        return link
     }
 
     private func note(_ problem: String) {

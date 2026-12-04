@@ -1320,6 +1320,17 @@ final class FilterDataProvider: NEFilterDataProvider, PolicyReceiver {
         return status
     }
 
+    /// Mirrors the choice `currentPolicy()` makes, without logging, so a
+    /// status query can say whether this filter is on its recovery list.
+    func currentFilterState() -> PolicyReceiverFilterState? {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        guard failClosedRules != nil else { return PolicyReceiverFilterState(failClosed: false, onRecoveryList: false) }
+        let sinceDelivery = Double(DispatchTime.now().uptimeNanoseconds &- lastPolicyDeliveryNanos) / 1_000_000_000
+        return PolicyReceiverFilterState(failClosed: true, onRecoveryList:
+            failClosedPolicy.usesRecoveryList(hasPolicy: snapshot != nil, sinceDelivery: sinceDelivery))
+    }
+
     private func readSnapshotStatus() -> SharedRuleBridge.SnapshotStatus {
         snapshotLock.lock()
         defer { snapshotLock.unlock() }
