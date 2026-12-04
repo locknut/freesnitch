@@ -99,6 +99,9 @@ final class FakeExtension: NSObject, ProviderCommunication, NSXPCListenerDelegat
     func register(_ reply: @escaping (Bool, Data) -> Void) {
         lock.lock(); checks += 1; let d = status(); lock.unlock(); reply(true, d)
     }
+    func readStatus(_ reply: @escaping (Data) -> Void) {
+        lock.lock(); let d = status(); lock.unlock(); reply(d)
+    }
     func updateSnapshot(snapshotJSON: Data, completionHandler: @escaping (Data) -> Void) {
         lock.lock(); deliveries.append(snapshotJSON); held = (7, 3); let d = status(); lock.unlock()
         completionHandler(d)

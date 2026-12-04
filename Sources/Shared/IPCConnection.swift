@@ -16,6 +16,10 @@ import Foundation
     /// /var/root/Library/Group Containers while the app writes to the user's
     /// home, and the two never meet.
     func updateSnapshot(snapshotJSON: Data, completionHandler: @escaping (Data) -> Void)
+    /// The same answer as `register`, for status reports only: it never
+    /// counts as a check-in, so reading status cannot keep a policy fresh
+    /// (MaximumPolicyAge). An older extension does not answer it.
+    func readStatus(_ completionHandler: @escaping (Data) -> Void)
 }
 
 /// Extension side: one running filter provider instance (see
@@ -28,6 +32,25 @@ public protocol PolicyReceiver: AnyObject {
     func receiveCheckIn(from source: IPCConnection.SnapshotSource)
     /// This instance's current status, for registration.
     func currentSnapshotStatus() -> SharedRuleBridge.SnapshotStatus
+    /// Fail-closed state of this instance, for status reports. Nil when the
+    /// instance does not know (the default).
+    func currentFilterState() -> PolicyReceiverFilterState?
+}
+
+public struct PolicyReceiverFilterState: Sendable, Equatable {
+    /// Fail-closed is configured on this filter.
+    public var failClosed: Bool
+    /// This filter is judging flows by its recovery list only: no policy,
+    /// or one older than its maximum policy age.
+    public var onRecoveryList: Bool
+    public init(failClosed: Bool, onRecoveryList: Bool) {
+        self.failClosed = failClosed
+        self.onRecoveryList = onRecoveryList
+    }
+}
+
+public extension PolicyReceiver {
+    func currentFilterState() -> PolicyReceiverFilterState? { nil }
 }
 
 private final class WeakPolicyReceiver {
@@ -344,9 +367,33 @@ extension IPCConnection: NSXPCListenerDelegate {
 
 extension IPCConnection: ProviderCommunication {
     public func register(_ completionHandler: @escaping (Bool, Data) -> Void) {
-        let status = Self.combinedStatus(liveReceivers().map { $0.currentSnapshotStatus() })
+        completionHandler(true, statusAnswer())
+    }
+
+    public func readStatus(_ completionHandler: @escaping (Data) -> Void) {
+        completionHandler(statusAnswer())
+    }
+
+    private func statusAnswer() -> Data {
+        let receivers = liveReceivers()
+        var status = Self.combinedStatus(receivers.map { $0.currentSnapshotStatus() })
             ?? .unavailable(String(localized: "Network extension has not received a rule snapshot from the GUI."))
-        completionHandler(true, Self.encodeStatus(status))
+        Self.describeExtension(&status, receivers: receivers)
+        return Self.encodeStatus(status)
+    }
+
+    /// Adds what the extension knows about itself to a status answer, so a
+    /// status query reports the running build, how many filters run, and
+    /// whether any is fail-closed on its recovery list.
+    static func describeExtension(_ status: inout SharedRuleBridge.SnapshotStatus,
+                                  receivers: [PolicyReceiver],
+                                  version: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) {
+        status.extensionVersion = version
+        status.filterInstances = receivers.count
+        let states = receivers.compactMap { $0.currentFilterState() }
+        guard !states.isEmpty else { return }
+        status.failClosed = states.contains { $0.failClosed }
+        status.onRecoveryList = states.contains { $0.onRecoveryList }
     }
 
     public func updateSnapshot(
@@ -385,5 +432,11 @@ private final class ProviderEndpoint: NSObject, ProviderCommunication {
     func updateSnapshot(snapshotJSON: Data, completionHandler: @escaping (Data) -> Void) {
         guard let owner else { completionHandler(Data()); return }
         owner.updateSnapshot(snapshotJSON: snapshotJSON, source: source, completionHandler: completionHandler)
+    }
+
+    /// Never a check-in: only `register` confirms the policy in force.
+    func readStatus(_ completionHandler: @escaping (Data) -> Void) {
+        guard let owner else { completionHandler(Data()); return }
+        owner.readStatus(completionHandler)
     }
 }
